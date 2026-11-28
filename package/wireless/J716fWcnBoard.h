@@ -190,6 +190,9 @@ extern "C" {
 #define J716F_QCA_TAG_BD_ADDR             2u
 #define J716F_QCA_TAG_HCI                 17u
 #define J716F_QCA_TAG_DEEP_SLEEP          27u
+#define J716F_QCA_IBS_WAKE_ACK            0xFCu
+#define J716F_QCA_IBS_WAKE_IND            0xFDu
+#define J716F_QCA_IBS_SLEEP_IND           0xFEu
 
 #define J716F_WCN_RAIL_COUNT              7u
 #define J716F_PCIE_RAIL_COUNT             2u
@@ -341,6 +344,27 @@ static inline unsigned j716f_qca_patch_nvm(uint8_t *nvm, size_t len, uint8_t bau
         off = dataOff + tlen;
     }
     return patched;
+}
+
+/* Patch QCA6390 NVM Tag 2 (BD_ADDR, 6 bytes little-endian HCI order) in-place so the
+ * deterministic device MAC survives subsequent HCI_Reset (0x0C03) cycles from bluetoothd. */
+static inline bool j716f_qca_patch_nvm_bdaddr(uint8_t *nvm, size_t len, const uint8_t bdaddrLe[6]) {
+    if (!nvm || !bdaddrLe || len < 16u || nvm[0] != 0x02u) return false;
+    const size_t tlvLen = (size_t)nvm[1] | ((size_t)nvm[2] << 8) | ((size_t)nvm[3] << 16);
+    const size_t limit = (tlvLen + 4u <= len) ? (tlvLen + 4u) : len;
+    size_t off = 4u;
+    while (off + 12u <= limit) {
+        const uint16_t tid = (uint16_t)nvm[off] | ((uint16_t)nvm[off + 1u] << 8);
+        const uint16_t tlen = (uint16_t)nvm[off + 2u] | ((uint16_t)nvm[off + 3u] << 8);
+        const size_t dataOff = off + 12u;
+        if (dataOff + tlen > limit) break;
+        if (tid == J716F_QCA_TAG_BD_ADDR && tlen == 6u) {
+            for (unsigned i = 0; i < 6u; ++i) nvm[dataOff + i] = bdaddrLe[i];
+            return true;
+        }
+        off = dataOff + tlen;
+    }
+    return false;
 }
 
 /* Parse an H4 HCI LE Advertising Report (04 3E <plen> 02 <num_reports> ...) extracting

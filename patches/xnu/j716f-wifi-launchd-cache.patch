@@ -1,27 +1,48 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7666,6 +7666,24 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
+@@ -7666,7 +7666,46 @@ native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
  	    "/Library/Wallpaper/Collections/iPadOS_17~ipad.wallpaperCollection/Wallpapers/7570.iPadOS_17_Flat-1024w-1366h@2x~ipad.wallpaper/"
  	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/assets/J120.HEIC",
  	    "/Library/Wallpaper/Collections/iPadOS_17~ipad.wallpaperCollection/Wallpapers/7570.iPadOS_17_Flat-1024w-1366h@2x~ipad.wallpaper/"
  	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/J120.png", &native_gpu_addon3_stage, &native_gpu_addon3_status);
-+	uint32_t wifi_enabled = 0;
-+	if (PE_parse_boot_argn("j716f-wifi", &wifi_enabled, sizeof(wifi_enabled)) && wifi_enabled >= 1) {
++	uint32_t wifi_enabled = 0, bt_enabled = 0;
++	(void)PE_parse_boot_argn("j716f-wifi", &wifi_enabled, sizeof(wifi_enabled));
++	(void)PE_parse_boot_argn("j716f-bt", &bt_enabled, sizeof(bt_enabled));
++	if (wifi_enabled >= 1 || bt_enabled >= 1) {
 +		/* iPadOS 17 launchd loads system jobs from /System/Library/xpc/launchd.plist.
-+		 * Mount the owner overlay (stock jobs + org.unixnu.wifi.supplicant) and its
-+		 * detached signature, plus /usr/libexec/unixnu-wpa_supplicant. */
++		 * Mount the owner overlay (stock jobs + org.unixnu.wifi.supplicant +
++		 * com.apple.BlueTool root override) and its detached signature. */
 +		static const char wifi_xpc_source[] = "/private/var/ngpu/xpc", wifi_xpc_point[] = "/System/Library/xpc";
 +		static volatile int wifi_cache_stage, wifi_cache_status;
 +		native_gpu_addon_mount(p, scratch, 0x600, wifi_xpc_source, sizeof(wifi_xpc_source),
 +		    wifi_xpc_point, sizeof(wifi_xpc_point), "/System/Library/xpc/launchd.plist.sig",
 +		    "/System/Library/xpc/launchd.plist", &wifi_cache_stage, &wifi_cache_status);
-+		printf("[J716F wifi] launchd cache mount stage=%d status=%d\n", wifi_cache_stage, wifi_cache_status);
++		printf("[J716F wcn] launchd cache mount stage=%d status=%d\n", wifi_cache_stage, wifi_cache_status);
++	}
++	if (wifi_enabled >= 1) {
 +		static const char wifi_bin_source[] = "/private/var/ngpu/wifi-bin", wifi_bin_point[] = "/usr/libexec";
 +		static volatile int wifi_bin_stage, wifi_bin_status;
 +		native_gpu_addon_mount(p, scratch, 0x600, wifi_bin_source, sizeof(wifi_bin_source),
 +		    wifi_bin_point, sizeof(wifi_bin_point), "/usr/libexec/launchd_cache_loader",
 +		    "/usr/libexec/unixnu-wpa_supplicant", &wifi_bin_stage, &wifi_bin_status);
 +		printf("[J716F wifi] supplicant mount stage=%d status=%d\n", wifi_bin_stage, wifi_bin_status);
++	}
++	if (bt_enabled >= 1) {
++		/* Mount QcaBTType0.dylib over /usr/lib first, then bluetoothd + BlueTool over /usr/sbin
++		 * only if the library union succeeded so bluetoothd never starts with a missing LC_LOAD_DYLIB. */
++		static const char bt_lib_source[] = "/private/var/ngpu/bluetooth-lib", bt_lib_point[] = "/usr/lib";
++		static const char bt_bin_source[] = "/private/var/ngpu/bluetooth-bin", bt_bin_point[] = "/usr/sbin";
++		static volatile int bt_lib_stage, bt_lib_status, bt_bin_stage, bt_bin_status;
++		native_gpu_addon_mount(p, scratch, 0x600, bt_lib_source, sizeof(bt_lib_source),
++		    bt_lib_point, sizeof(bt_lib_point), "/usr/lib/dyld",
++		    "/usr/lib/QcaBTType0.dylib", &bt_lib_stage, &bt_lib_status);
++		if (bt_lib_stage == 5 && !bt_lib_status) {
++			native_gpu_addon_mount(p, scratch, 0x600, bt_bin_source, sizeof(bt_bin_source),
++			    bt_bin_point, sizeof(bt_bin_point), "/usr/sbin/notifyd",
++			    "/usr/sbin/QcaBluetooth.runtime", &bt_bin_stage, &bt_bin_status);
++		}
++		printf("[J716F bt] runtime mount lib=%d/%d bin=%d/%d\n",
++		    bt_lib_stage, bt_lib_status, bt_bin_stage, bt_bin_status);
 +	}
  	native_cryptex_os_view(p, scratch);
  	native_gestalt_cache_drop(p, scratch);

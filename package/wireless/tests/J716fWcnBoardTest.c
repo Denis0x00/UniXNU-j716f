@@ -101,6 +101,10 @@ static void test_qca_nvm_patcher(void) {
     assert(nvm[4 + 18 + 12] == 0x95u);
     assert(nvm[4 + 18 + 13] == J716F_QCA_BAUD_3000000);
     assert(nvm[4 + 18 + 18 + 12] == 0x01u);
+
+    static const uint8_t kBdLe[6] = {0x60, 0xF2, 0xD6, 0x77, 0x14, 0x2E};
+    assert(j716f_qca_patch_nvm_bdaddr(nvm, sizeof(nvm), kBdLe));
+    assert(memcmp(nvm + 4 + 12, kBdLe, 6u) == 0);
 }
 
 static void test_ble_adv_parser(void) {

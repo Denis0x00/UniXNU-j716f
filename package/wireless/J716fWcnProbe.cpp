@@ -208,6 +208,9 @@ struct WcnState {
     volatile uint32_t btSvcRxFrames;
     volatile uint32_t btSvcIbsWakeRx;
     volatile uint32_t btSvcIbsSleepRx;
+    volatile uint32_t btSvcIbsAckRx;
+    volatile uint32_t btSvcIbsWakeTx;
+    volatile uint32_t btSvcIbsSleepTx;
     volatile uint32_t btSvcTxCmds;
     uint16_t btSvcLastOps[12];
     uint32_t btSvcLastOpsCount;
@@ -459,7 +462,10 @@ void initUart6Common(bool dmaMode) {
     wr32(gUart6, J716F_GENI_IRQ_EN, 0u);
     wr32(gUart6, J716F_GENI_GSI_EVENT_EN, 0u);
     wr32(gUart6, J716F_GENI_M_IRQ_EN, 0u);
-    wr32(gUart6, J716F_GENI_S_IRQ_EN, 0u);
+    /* In FIFO polling mode, unmask S_RX_FIFO_WATERMARK (bit 26) and S_RX_FIFO_LAST (bit 27)
+     * in S_IRQ_EN while keeping top-level GENI_IRQ_EN = 0 so the RX stale engine sets and
+     * re-arms RX_LAST cleanly on every partial (<4 byte) word after S_IRQ_CLEAR. */
+    wr32(gUart6, J716F_GENI_S_IRQ_EN, dmaMode ? 0u : ((1u << 26) | (1u << 27)));
     wr32(gUart6, J716F_GENI_M_IRQ_CLEAR, 0xFFFFFFFFu);
     wr32(gUart6, J716F_GENI_S_IRQ_CLEAR, 0xFFFFFFFFu);
     wr32(gUart6, J716F_GENI_DMA_TX_IRQ_CLR, 0xFFFFFFFFu);
@@ -475,11 +481,14 @@ void initUart6Common(bool dmaMode) {
         wr32(gUart6, J716F_GENI_DMA_IF_EN, rd32(gUart6, J716F_GENI_DMA_IF_EN) | 1u);
     }
 
-    /* 4x 8-bit little-endian byte packing (matches qbt_geni.c & geni_se_config_packing). */
+    /* TX uses 4x8-bit packing (exact byte count set via UART_TX_LEN).
+     * In FIFO polling mode, RX uses 1x8-bit packing (stop=1 on vector 0) so every
+     * byte (including 1-byte IBS 0xFC/0xFD/0xFE and non-4B-aligned HCI events like
+     * 13-byte 0x1009) enters RX_FIFO immediately without waiting on RX_STALE. */
     wr32(gUart6, J716F_GENI_TX_PACK0, 0x4380Eu);
     wr32(gUart6, J716F_GENI_TX_PACK1, 0xC3E0Eu);
-    wr32(gUart6, J716F_GENI_RX_PACK0, 0x4380Eu);
-    wr32(gUart6, J716F_GENI_RX_PACK1, 0xC3E0Eu);
+    wr32(gUart6, J716F_GENI_RX_PACK0, dmaMode ? 0x4380Eu : 0x0000000Fu);
+    wr32(gUart6, J716F_GENI_RX_PACK1, dmaMode ? 0xC3E0Eu : 0x00000000u);
     wr32(gUart6, J716F_GENI_BYTE_GRAN, 0u);
 
     wr32(gUart6, J716F_GENI_UART_TX_WORD, 8u);
@@ -529,19 +538,11 @@ void runFifoHandshake(const uint8_t *tx, uint32_t txLen) {
     for (unsigned ms = 0; ms < 500u && got < sizeof(gState.rxBuf); ++ms) {
         const uint32_t rfs = rd32(gUart6, J716F_GENI_RX_FIFO_STATUS);
         const uint32_t words = rfs & 0x01FFFFFFu;
-        const bool lastValid = (rfs & (1u << 31)) != 0u;
-        const uint32_t lastBytes = (rfs >> 28) & 7u;
         if (words > 0u) {
             idleMs = 0u;
             for (uint32_t w = 0; w < words && got < sizeof(gState.rxBuf); ++w) {
                 const uint32_t v = rd32(gUart6, J716F_GENI_RX_FIFO);
-                uint32_t nBytes = 4u;
-                if (w + 1u == words && lastValid && lastBytes > 0u && lastBytes <= 4u) {
-                    nBytes = lastBytes;
-                }
-                for (uint32_t b = 0; b < nBytes && got < sizeof(gState.rxBuf); ++b) {
-                    gState.rxBuf[got++] = static_cast<uint8_t>((v >> (8u * b)) & 0xFFu);
-                }
+                gState.rxBuf[got++] = static_cast<uint8_t>(v & 0xFFu);
             }
         } else if (got >= 21u) {
             if (++idleMs >= 15u) break;
@@ -569,29 +570,29 @@ void uart6RxReset() {
 }
 
 void uart6DrainRx() {
-    for (unsigned guard = 0; guard < 32u; ++guard) {
+    for (unsigned guard = 0; guard < 64u; ++guard) {
+        const uint32_t sirq = rd32(gUart6, J716F_GENI_S_IRQ_STATUS);
         const uint32_t rfs = rd32(gUart6, J716F_GENI_RX_FIFO_STATUS);
         const uint32_t words = rfs & 0x01FFFFFFu;
-        if (words == 0u) break;
-        const bool lastValid = (rfs & (1u << 31)) != 0u;
-        const uint32_t lastBytes = (rfs >> 28) & 7u;
+        if (words == 0u) {
+            if (sirq != 0u) {
+                wr32(gUart6, J716F_GENI_S_IRQ_CLEAR, sirq);
+            }
+            break;
+        }
         for (uint32_t w = 0; w < words; ++w) {
-            const uint32_t v = rd32(gUart6, J716F_GENI_RX_FIFO);
-            uint32_t nBytes = 4u;
-            if (w + 1u == words && lastValid && lastBytes > 0u && lastBytes <= 4u) {
-                nBytes = lastBytes;
+            const uint8_t ch = static_cast<uint8_t>(rd32(gUart6, J716F_GENI_RX_FIFO) & 0xFFu);
+            if (gUart6RawTap && gState.btPostRxLen < sizeof(gState.btPostRx)) {
+                gState.btPostRx[gState.btPostRxLen++] = ch;
             }
-            for (uint32_t b = 0; b < nBytes; ++b) {
-                const uint8_t ch = static_cast<uint8_t>((v >> (8u * b)) & 0xFFu);
-                if (gUart6RawTap && gState.btPostRxLen < sizeof(gState.btPostRx)) {
-                    gState.btPostRx[gState.btPostRxLen++] = ch;
-                }
-                if (gUart6Rx.count < sizeof(gUart6Rx.buf)) {
-                    const uint32_t tail = (gUart6Rx.head + gUart6Rx.count) % sizeof(gUart6Rx.buf);
-                    gUart6Rx.buf[tail] = ch;
-                    ++gUart6Rx.count;
-                }
+            if (gUart6Rx.count < sizeof(gUart6Rx.buf)) {
+                const uint32_t tail = (gUart6Rx.head + gUart6Rx.count) % sizeof(gUart6Rx.buf);
+                gUart6Rx.buf[tail] = ch;
+                ++gUart6Rx.count;
             }
+        }
+        if (sirq != 0u) {
+            wr32(gUart6, J716F_GENI_S_IRQ_CLEAR, sirq);
         }
     }
 }
@@ -1006,9 +1007,7 @@ bool enablePcie0ClocksAndGdsc() {
     return true;
 }
 
-}  // namespace
-
-extern "C" int j716f_wcn_bt_probe_now(void) {
+int btProbeHardwareInternal() {
     ensureMapped();
     gBtProbed = true;
     gState.btStage = 1;
@@ -1056,6 +1055,16 @@ extern "C" int j716f_wcn_bt_probe_now(void) {
           gState.rxLen, gState.ver.valid ? 1u : 0u,
           gState.ver.soc_id, gState.ver.rom_ver, gState.ver.patch_ver);
     return gState.ver.valid ? 0 : (gState.btErr ? gState.btErr : -61);
+}
+
+}  // namespace
+
+extern "C" int j716f_wcn_bt_probe_now(void) {
+    if (gState.btSvcStarted && gState.btSvcState == 2u) {
+        IOLog("[J716F wcn] bt probe skipped while system Bluetooth service is active\n");
+        return -16;
+    }
+    return btProbeHardwareInternal();
 }
 
 extern "C" int j716f_wcn_bt_fw_scan_now(void) {
@@ -2018,9 +2027,74 @@ extern "C" int j716f_wcn_wifi_fw_now(void) {
 
 namespace {
 
+enum BtIbsTxState : uint8_t {
+    kBtIbsAsleep = 0u,
+    kBtIbsWaking = 1u,
+    kBtIbsAwake  = 2u,
+};
+
 IOService *gBtRadioSvc = nullptr;
 volatile uint32_t gBtSvcWake = 0u;
 volatile uint32_t gBtSvcPowerReq = 0u;
+
+BtIbsTxState gBtIbsTxState = kBtIbsAsleep;
+bool gBtIbsEnabled = false;
+bool gBtIbsRxAwake = false;
+uint32_t gBtIbsWakeAttempts = 0u;
+uint64_t gBtIbsWakeRetryAt = 0ULL;
+uint64_t gBtIbsTxIdleAt = 0ULL;
+
+constexpr uint64_t kBtIbsWakeRetryNs = 50000000ULL;    /* 50 ms */
+constexpr uint64_t kBtIbsTxIdleNs    = 1000000000ULL;  /* 1000 ms */
+
+uint64_t btSvcNowNs() {
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns;
+}
+
+void btIbsResetState(bool enabled) {
+    gBtIbsEnabled = enabled;
+    gBtIbsTxState = enabled ? kBtIbsAsleep : kBtIbsAwake;
+    gBtIbsRxAwake = false;
+    gBtIbsWakeAttempts = 0u;
+    gBtIbsWakeRetryAt = 0ULL;
+    gBtIbsTxIdleAt = 0ULL;
+}
+
+/* Synchronous IBS WAKE_IND (0xFD) -> WAKE_ACK (0xFC) during boot-time setup commands. */
+bool btIbsWakeSync(unsigned timeoutMs) {
+    static const uint8_t kWakeInd[1] = {J716F_QCA_IBS_WAKE_IND};
+    static const uint8_t kWakeAck[1] = {J716F_QCA_IBS_WAKE_ACK};
+    if (!uart6SendFifo(kWakeInd, 1u)) return false;
+    gState.btSvcIbsWakeTx = gState.btSvcIbsWakeTx + 1u;
+    const uint64_t deadline = btSvcNowNs() + static_cast<uint64_t>(timeoutMs) * 1000000ULL;
+    while (btSvcNowNs() < deadline) {
+        uart6DrainRx();
+        while (gUart6Rx.count > 0u) {
+            const uint8_t ty = uart6RxPeek(0u);
+            if (ty == J716F_QCA_IBS_WAKE_ACK) {
+                uart6RxDrop(1u);
+                gState.btSvcIbsAckRx = gState.btSvcIbsAckRx + 1u;
+                return true;
+            }
+            if (ty == J716F_QCA_IBS_WAKE_IND) {
+                uart6RxDrop(1u);
+                (void)uart6SendFifo(kWakeAck, 1u);
+                gState.btSvcIbsWakeRx = gState.btSvcIbsWakeRx + 1u;
+                continue;
+            }
+            if (ty == J716F_QCA_IBS_SLEEP_IND) {
+                uart6RxDrop(1u);
+                gState.btSvcIbsSleepRx = gState.btSvcIbsSleepRx + 1u;
+                continue;
+            }
+            break;
+        }
+        IODelay(100);
+    }
+    return false;
+}
 
 bool publishBtAddress() {
     if (gState.btSvcAddrPublished) return true;
@@ -2080,7 +2154,8 @@ bool publishBtAddress() {
 
 int btSvcBootPatchedHardware() {
     if (j716f_wcn_bt_tlv_fw_size < 40u || j716f_wcn_bt_nvm_fw_size < 32u) return -2;
-    const int prc = j716f_wcn_bt_probe_now();
+    btIbsResetState(false);
+    const int prc = btProbeHardwareInternal();
     if (prc != 0 || gState.usedDma) return prc ? prc : -95;
     uart6RxReset();
     uart6DrainRx();
@@ -2098,11 +2173,16 @@ int btSvcBootPatchedHardware() {
     }
     IOSleep(10);
 
+    /* Write deterministic BD_ADDR in little-endian HCI order into NVM Tag 2 so it persists
+     * across HCI_Reset (0x0C03), and enable QCA IBS for clean wake/sleep handshaking. */
+    uint8_t bdLe[6];
+    for (unsigned i = 0; i < 6u; ++i) bdLe[i] = gState.btSvcAddr[5u - i];
     uint8_t *nvmCopy = static_cast<uint8_t *>(IOMallocData(j716f_wcn_bt_nvm_fw_size));
     if (!nvmCopy) return -12;
     memcpy(nvmCopy, j716f_wcn_bt_nvm_fw, j716f_wcn_bt_nvm_fw_size);
     gState.btNvmPatched = j716f_qca_patch_nvm(nvmCopy, j716f_wcn_bt_nvm_fw_size,
-                                              J716F_QCA_BAUD_3200000, false, false);
+                                              J716F_QCA_BAUD_3200000, true, false);
+    (void)j716f_qca_patch_nvm_bdaddr(nvmCopy, j716f_wcn_bt_nvm_fw_size, bdLe);
     const bool nvmOk = qcaDownloadTlv(nvmCopy, j716f_wcn_bt_nvm_fw_size, 0u, &gState.btNvmChunks);
     IOFreeData(nvmCopy, j716f_wcn_bt_nvm_fw_size);
     if (!nvmOk) return -72;
@@ -2114,14 +2194,19 @@ int btSvcBootPatchedHardware() {
         return -73;
     }
     IOSleep(25);
-    /* Write deterministic BD_ADDR in little-endian HCI order. */
-    uint8_t bdLe[6];
-    for (unsigned i = 0; i < 6u; ++i) bdLe[i] = gState.btSvcAddr[5u - i];
-    (void)uart6HciCmdSync(0xFC14u, bdLe, 6u, ev, sizeof(ev), &evLen, 1000u);
+    /* QCA6390 activates IBS after HCI_Reset; wake explicitly before post-reset HCI commands. */
+    (void)btIbsWakeSync(50u);
+    /* QCA6390 0xFC14 (EDL_SET_BDADDR) expects MSB-first order so HCI 0x1009 returns LSB-first. */
+    (void)uart6HciCmdSync(0xFC14u, gState.btSvcAddr, 6u, ev, sizeof(ev), &evLen, 1000u);
     if (uart6HciCmdSync(0x1009u, nullptr, 0u, ev, sizeof(ev), &evLen, 1000u) &&
         evLen >= 13u && ev[6] == 0u) {
         memcpy(gState.btBdAddr, ev + 7u, 6u);
     }
+    uart6DrainRx();
+    uart6RxReset();
+    /* Start the runtime worker in IBS ASLEEP state (same as Linux hci_qca) so the first
+     * H4 command from bluetoothd always performs a clean 0xFD -> 0xFC wake handshake. */
+    btIbsResetState(true);
     return 0;
 }
 
@@ -2166,21 +2251,31 @@ bool btSvcPumpRxToHost() {
     uint8_t pkt[1040];
     while (gUart6Rx.count > 0u) {
         const uint8_t ty = uart6RxPeek(0u);
-        if (ty == 0xFDu) {
+        if (ty == J716F_QCA_IBS_WAKE_IND) {
             uart6RxDrop(1u);
-            static const uint8_t kWakeAck[1] = {0xFCu};
+            static const uint8_t kWakeAck[1] = {J716F_QCA_IBS_WAKE_ACK};
             (void)uart6SendFifo(kWakeAck, 1u);
+            gBtIbsRxAwake = true;
             gState.btSvcIbsWakeRx = gState.btSvcIbsWakeRx + 1u;
             work = true;
             continue;
         }
-        if (ty == 0xFEu) {
+        if (ty == J716F_QCA_IBS_SLEEP_IND) {
             uart6RxDrop(1u);
+            gBtIbsRxAwake = false;
             gState.btSvcIbsSleepRx = gState.btSvcIbsSleepRx + 1u;
             continue;
         }
-        if (ty == 0xFCu) {
+        if (ty == J716F_QCA_IBS_WAKE_ACK) {
             uart6RxDrop(1u);
+            gState.btSvcIbsAckRx = gState.btSvcIbsAckRx + 1u;
+            if (gBtIbsTxState == kBtIbsWaking) {
+                gBtIbsTxState = kBtIbsAwake;
+                gBtIbsWakeAttempts = 0u;
+                gBtIbsWakeRetryAt = 0ULL;
+                gBtIbsTxIdleAt = btSvcNowNs() + kBtIbsTxIdleNs;
+                work = true;
+            }
             continue;
         }
         uint32_t total = 0u;
@@ -2257,6 +2352,7 @@ void btSvcWorker(void *, wait_result_t) {
     uint8_t txBuf[1040];
     uint32_t txLen = 0u;
     uint64_t nextProcPoll = 0ULL;
+    bool wasActive = false;
 
     for (;;) {
         const uint32_t req = __atomic_exchange_n(&gBtSvcPowerReq, 0u, __ATOMIC_ACQ_REL);
@@ -2271,13 +2367,21 @@ void btSvcWorker(void *, wait_result_t) {
                 qbt_transport_power_result(true, 0, "qca6390-htbtfw20", 3200000u);
             }
         } else if (req == 2u) {
+            txLen = 0u;
             qbt_transport_power_result(false, 0, "qca6390-htbtfw20", 3200000u);
         }
 
+        const bool active = qbt_transport_active();
+        if (active != wasActive) {
+            if (!active) txLen = 0u;
+            wasActive = active;
+        }
+
         bool busy = false;
+        const uint64_t nowNs = btSvcNowNs();
         if (gState.btSvcState == 2u) {
             if (btSvcPumpRxToHost()) busy = true;
-            if (qbt_transport_active() && txLen < sizeof(txBuf)) {
+            if (active && txLen < sizeof(txBuf)) {
                 const uint32_t got = qbt_transport_tx_take(txBuf + txLen,
                                                            static_cast<uint32_t>(sizeof(txBuf) - txLen));
                 if (got > 0u) {
@@ -2285,8 +2389,39 @@ void btSvcWorker(void *, wait_result_t) {
                     busy = true;
                 }
             }
+            /* QCA IBS host TX wake state machine: never transmit H4 bytes while QCA6390 is asleep. */
+            if (gBtIbsEnabled && txLen > 0u && gBtIbsTxState != kBtIbsAwake) {
+                static const uint8_t kWakeInd[1] = {J716F_QCA_IBS_WAKE_IND};
+                if (gBtIbsTxState == kBtIbsAsleep) {
+                    (void)uart6SendFifo(kWakeInd, 1u);
+                    gState.btSvcIbsWakeTx = gState.btSvcIbsWakeTx + 1u;
+                    gBtIbsTxState = kBtIbsWaking;
+                    gBtIbsWakeAttempts = 1u;
+                    gBtIbsWakeRetryAt = btSvcNowNs() + kBtIbsWakeRetryNs;
+                    /* QCA6390 normally replies 0xFC within <1 ms; fast-poll briefly to avoid sleep latency. */
+                    for (unsigned p = 0; p < 50u && gBtIbsTxState == kBtIbsWaking; ++p) {
+                        IODelay(100);
+                        (void)btSvcPumpRxToHost();
+                    }
+                    busy = true;
+                } else if (gBtIbsTxState == kBtIbsWaking && nowNs >= gBtIbsWakeRetryAt) {
+                    if (gBtIbsWakeAttempts < 10u) {
+                        (void)uart6SendFifo(kWakeInd, 1u);
+                        gState.btSvcIbsWakeTx = gState.btSvcIbsWakeTx + 1u;
+                        ++gBtIbsWakeAttempts;
+                        gBtIbsWakeRetryAt = btSvcNowNs() + kBtIbsWakeRetryNs;
+                    } else {
+                        /* Fallback to AWAKE if peer does not answer IBS WAKE_ACK. */
+                        gBtIbsTxState = kBtIbsAwake;
+                        gBtIbsWakeAttempts = 0u;
+                        gBtIbsWakeRetryAt = 0ULL;
+                        gBtIbsTxIdleAt = btSvcNowNs() + kBtIbsTxIdleNs;
+                    }
+                    busy = true;
+                }
+            }
             /* Send complete H4 frames from txBuf so IBS bytes never interleave mid-packet. */
-            while (txLen > 0u) {
+            while (txLen > 0u && (!gBtIbsEnabled || gBtIbsTxState == kBtIbsAwake)) {
                 const uint8_t ty = txBuf[0];
                 uint32_t flen = 0u;
                 if (ty == 0x01u) {
@@ -2317,14 +2452,24 @@ void btSvcWorker(void *, wait_result_t) {
                 (void)uart6SendFifo(txBuf, flen);
                 gState.btSvcTxBytes = gState.btSvcTxBytes + flen;
                 gState.btSvcTxFrames = gState.btSvcTxFrames + 1u;
+                if (gBtIbsEnabled) {
+                    gBtIbsTxIdleAt = btSvcNowNs() + kBtIbsTxIdleNs;
+                }
                 txLen -= flen;
                 if (txLen > 0u) memmove(txBuf, txBuf + flen, txLen);
                 busy = true;
             }
+            /* Release host TX wake after 1 s of idle so QCA6390 can save power cleanly. */
+            if (gBtIbsEnabled && txLen == 0u && gBtIbsTxState == kBtIbsAwake &&
+                gBtIbsTxIdleAt != 0ULL && btSvcNowNs() >= gBtIbsTxIdleAt) {
+                static const uint8_t kSleepInd[1] = {J716F_QCA_IBS_SLEEP_IND};
+                (void)uart6SendFifo(kSleepInd, 1u);
+                gBtIbsTxState = kBtIbsAsleep;
+                gBtIbsTxIdleAt = 0ULL;
+                gState.btSvcIbsSleepTx = gState.btSvcIbsSleepTx + 1u;
+            }
         }
 
-        uint64_t nowNs = 0ULL;
-        absolutetime_to_nanoseconds(mach_absolute_time(), &nowNs);
         if (nowNs >= nextProcPoll) {
             btSvcPollProcs();
             nextProcPoll = nowNs + 2000000000ULL;
@@ -2332,7 +2477,8 @@ void btSvcWorker(void *, wait_result_t) {
 
         if (!busy) {
             if (!__atomic_exchange_n(&gBtSvcWake, 0u, __ATOMIC_ACQ_REL)) {
-                IOSleep(qbt_transport_active() ? 2u : 10u);
+                const uint32_t sleepMs = (active || gBtIbsTxState == kBtIbsWaking) ? 1u : 10u;
+                IOSleep(sleepMs);
             }
         }
     }
@@ -3111,7 +3257,7 @@ extern "C" void j716f_wcn_snapshot(char *out, size_t cap) {
     if (gState.btSvcStarted) {
         btSvcPollProcs();
         appendf(out, cap, pos,
-                "[usb] WCN_BT_SVC: st=%u err=%d bd=%02x:%02x:%02x:%02x:%02x:%02x pids(btd=%u,btl=%u) act=[%u,%u,%u,%u] kicks=%llu/%llu tx=%uB(%ufr,%ucmd) rx=%uB(%ufr) ibs=w%u/s%u\r\n",
+                "[usb] WCN_BT_SVC: st=%u err=%d bd=%02x:%02x:%02x:%02x:%02x:%02x pids(btd=%u,btl=%u) act=[%u,%u,%u,%u] kicks=%llu/%llu tx=%uB(%ufr,%ucmd) rx=%uB(%ufr) ibs=rx(w%u/s%u/a%u)tx(w%u/s%u)\r\n",
                 gState.btSvcState, gState.btSvcErr,
                 gState.btSvcAddr[0], gState.btSvcAddr[1], gState.btSvcAddr[2],
                 gState.btSvcAddr[3], gState.btSvcAddr[4], gState.btSvcAddr[5],
@@ -3122,7 +3268,8 @@ extern "C" void j716f_wcn_snapshot(char *out, size_t cap) {
                 static_cast<unsigned long long>(qbt_transport_kicks[1]),
                 gState.btSvcTxBytes, gState.btSvcTxFrames, gState.btSvcTxCmds,
                 gState.btSvcRxBytes, gState.btSvcRxFrames,
-                gState.btSvcIbsWakeRx, gState.btSvcIbsSleepRx);
+                gState.btSvcIbsWakeRx, gState.btSvcIbsSleepRx, gState.btSvcIbsAckRx,
+                gState.btSvcIbsWakeTx, gState.btSvcIbsSleepTx);
         if (gState.btSvcLastOpsCount > 0u) {
             appendf(out, cap, pos, "[usb] WCN_BT_SVC_OPS:");
             const uint32_t n = gState.btSvcLastOpsCount < 12u ? gState.btSvcLastOpsCount : 12u;

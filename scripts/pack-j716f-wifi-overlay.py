@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Merge signed arm64-apple-ios17.0 unixnu-wpa_supplicant + iPadOS 17 launchd.plist
+"""Merge signed arm64-apple-ios17.0 Wi-Fi (unixnu-wpa_supplicant) and optional
+Bluetooth (bluetoothd, BlueTool, QcaBTType0.dylib) userland + iPadOS 17 launchd.plist
 cache overlay into an existing NGPUADD2 gpuaddon.bin and trust.json.
 
-All IPSW-derived inputs (stock /System/Library/xpc/launchd.plist) stay strictly local;
-never commit merged launchd.plist or binaries into Git.
+All IPSW-derived inputs (stock /System/Library/xpc/launchd.plist and bluetoothd) stay
+strictly local; never commit merged launchd.plist or binaries into Git.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from typing import Any
 
 NGPUADD2_MAGIC = b"NGPUADD2"
 SUPPLICANT_JOB_KEY = "/System/Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist"
+BLUETOOL_JOB_KEY = "/System/Library/LaunchDaemons/com.apple.BlueTool.plist"
 STOCK_21H461_LAUNCHD_CDHASH = "1dceadc254af12d78ea5ac8e8c6458dfdae5470e"
 
 
@@ -135,7 +137,11 @@ def build_detached_codesig(
     return superblob, cdhash
 
 
-def merge_launchd_cache_bytes(orig_plist_bytes: bytes) -> tuple[bytes, int]:
+def merge_launchd_cache_bytes(
+    orig_plist_bytes: bytes,
+    *,
+    enable_bt: bool = False,
+) -> tuple[bytes, int]:
     original = plistlib.loads(orig_plist_bytes)
     if original.get("VersionNumber") != 7 or "LaunchDaemons" not in original:
         raise ValueError("Unexpected launchd.plist schema (expected VersionNumber=7)")
@@ -159,6 +165,15 @@ def merge_launchd_cache_bytes(orig_plist_bytes: bytes) -> tuple[bytes, int]:
         "Umask": 0o77,
         "ProcessType": "Interactive",
     }
+    if enable_bt:
+        if BLUETOOL_JOB_KEY not in jobs:
+            raise ValueError(f"launchd.plist missing {BLUETOOL_JOB_KEY}")
+        bt_job = dict(jobs[BLUETOOL_JOB_KEY])
+        bt_job["UserName"] = "root"
+        bt_job["EnableTransactions"] = True
+        bt_job["EnablePressuredExit"] = False
+        bt_job["ThrottleInterval"] = 3
+        jobs[BLUETOOL_JOB_KEY] = bt_job
     merged = dict(original)
     merged["LaunchDaemons"] = jobs
     out_bytes = plistlib.dumps(merged, fmt=plistlib.FMT_BINARY, sort_keys=False)
@@ -168,6 +183,19 @@ def merge_launchd_cache_bytes(orig_plist_bytes: bytes) -> tuple[bytes, int]:
     return out_bytes, len(original["LaunchDaemons"])
 
 
+def _check_cdhash(value: str, label: str) -> str:
+    clean = value.strip().lower()
+    if len(clean) != 40:
+        raise SystemExit(f"Invalid {label} CDHash (expected 40 hex chars): {value!r}")
+    bytes.fromhex(clean)
+    return clean
+
+
+def _check_macho64(data: bytes, label: str) -> None:
+    if len(data) < 32 or data[:4] != b"\xcf\xfa\xed\xfe":
+        raise SystemExit(f"{label} is not a 64-bit little-endian Mach-O binary")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base-addon", type=Path, required=True)
@@ -175,17 +203,21 @@ def main() -> int:
     ap.add_argument("--supplicant", type=Path, required=True)
     ap.add_argument("--supplicant-cdhash", required=True)
     ap.add_argument("--orig-launchd-plist", type=Path, required=True)
+    ap.add_argument("--bt-bluetoothd", type=Path, help="Patched & signed 21H461 bluetoothd")
+    ap.add_argument("--bt-bluetoothd-json", type=Path, help="patch-j716f-bluetoothd.py JSON report")
+    ap.add_argument("--bt-userland-dir", type=Path, help="Directory with BlueTool, QcaBTType0.dylib, trust-bt.json")
     ap.add_argument("--out-addon", type=Path, required=True)
     ap.add_argument("--out-trust-json", type=Path, required=True)
     args = ap.parse_args()
 
-    sup_cdhash = args.supplicant_cdhash.strip().lower()
-    if len(sup_cdhash) != 40:
-        raise SystemExit("Invalid --supplicant-cdhash (expected 40 hex chars)")
-    bytes.fromhex(sup_cdhash)
+    sup_cdhash = _check_cdhash(args.supplicant_cdhash, "--supplicant-cdhash")
+
+    bt_args = (args.bt_bluetoothd, args.bt_bluetoothd_json, args.bt_userland_dir)
+    if any(bt_args) and not all(bt_args):
+        raise SystemExit("Pass all of --bt-bluetoothd, --bt-bluetoothd-json, --bt-userland-dir together")
+    enable_bt = all(bt_args)
 
     orig_launchd = args.orig_launchd_plist.read_bytes()
-    # Self-check detached CodeDirectory builder against known stock 21H461 launchd.plist CDHash if stock matches.
     if hashlib.sha256(orig_launchd).hexdigest() == "f1b99c4e3e738cb1c2622ad82f5e78cd2fbd1f88c8ced13c423aabf91b2b22eb":
         _, check_cdh = build_detached_codesig(
             orig_launchd,
@@ -198,7 +230,7 @@ def main() -> int:
         if check_cdh != STOCK_21H461_LAUNCHD_CDHASH:
             raise SystemExit(f"CodeDirectory self-check failed: got {check_cdh}")
 
-    merged_plist, orig_jobs = merge_launchd_cache_bytes(orig_launchd)
+    merged_plist, orig_jobs = merge_launchd_cache_bytes(orig_launchd, enable_bt=enable_bt)
     sig_bytes, cache_cdhash = build_detached_codesig(
         merged_plist,
         "org.unixnu.wifi.launchd-cache",
@@ -207,19 +239,21 @@ def main() -> int:
         page_shift=12,
     )
 
+    drop_names = {
+        "wifi-bin/unixnu-wpa_supplicant",
+        "etc/wifi/wpa_supplicant.conf",
+        "xpc/launchd.plist",
+        "xpc/launchd.plist.sig",
+        "bluetooth-bin/bluetoothd",
+        "bluetooth-bin/BlueTool",
+        "bluetooth-bin/QcaBluetooth.runtime",
+        "bluetooth-lib/QcaBTType0.dylib",
+    }
     base_entries = unpack_ngpuadd2(args.base_addon.read_bytes())
-    filtered = [
-        e for e in base_entries
-        if e[0] not in (
-            "wifi-bin/unixnu-wpa_supplicant",
-            "etc/wifi/wpa_supplicant.conf",
-            "xpc/launchd.plist",
-            "xpc/launchd.plist.sig",
-        )
-    ]
+    filtered = [e for e in base_entries if e[0] not in drop_names]
+
     sup_bytes = args.supplicant.read_bytes()
-    if sup_bytes[:4] != b"\xcf\xfa\xed\xfe":
-        raise SystemExit("Supplicant is not a 64-bit little-endian Mach-O binary")
+    _check_macho64(sup_bytes, "Supplicant")
     conf_bytes = b"# Networks arrive from the native Wi-Fi control channel.\nap_scan=1\n"
     filtered.extend([
         ("wifi-bin/unixnu-wpa_supplicant", 0o755, sup_bytes),
@@ -227,6 +261,48 @@ def main() -> int:
         ("xpc/launchd.plist", 0o644, merged_plist),
         ("xpc/launchd.plist.sig", 0o644, sig_bytes),
     ])
+
+    bt_cdhashes: dict[str, str] = {}
+    if enable_bt:
+        btd_bytes = args.bt_bluetoothd.read_bytes()
+        _check_macho64(btd_bytes, "bluetoothd")
+        btd_report = json.loads(args.bt_bluetoothd_json.read_text(encoding="utf-8"))
+        btd_sha = hashlib.sha256(btd_bytes).hexdigest()
+        if btd_report.get("output_sha256") != btd_sha:
+            raise SystemExit(f"bluetoothd SHA-256 mismatch: {btd_sha} != {btd_report.get('output_sha256')}")
+        btd_cdhash = _check_cdhash(btd_report["output_cdhash"], "bluetoothd")
+
+        bt_trust = json.loads((args.bt_userland_dir / "trust-bt.json").read_text(encoding="utf-8"))
+        bluetool_bytes = (args.bt_userland_dir / "BlueTool").read_bytes()
+        type0_bytes = (args.bt_userland_dir / "QcaBTType0.dylib").read_bytes()
+        _check_macho64(bluetool_bytes, "BlueTool")
+        _check_macho64(type0_bytes, "QcaBTType0.dylib")
+        if hashlib.sha256(bluetool_bytes).hexdigest() != bt_trust.get("bluetool_sha256"):
+            raise SystemExit("BlueTool SHA-256 mismatch against trust-bt.json")
+        if hashlib.sha256(type0_bytes).hexdigest() != bt_trust.get("type0_sha256"):
+            raise SystemExit("QcaBTType0.dylib SHA-256 mismatch against trust-bt.json")
+        bluetool_cdhash = _check_cdhash(bt_trust["bluetool_cdhash"], "BlueTool")
+        type0_cdhash = _check_cdhash(bt_trust["type0_cdhash"], "QcaBTType0.dylib")
+
+        marker = {
+            "target": btd_report.get("target", "ipados-17.7.11-21H461-arm64"),
+            "bluetoothd_sha256": btd_sha,
+            "bluetool_sha256": bt_trust["bluetool_sha256"],
+            "type0_sha256": bt_trust["type0_sha256"],
+        }
+        marker_bytes = (json.dumps(marker, sort_keys=True) + "\n").encode("utf-8")
+        filtered.extend([
+            ("bluetooth-lib/QcaBTType0.dylib", 0o755, type0_bytes),
+            ("bluetooth-bin/bluetoothd", 0o755, btd_bytes),
+            ("bluetooth-bin/BlueTool", 0o755, bluetool_bytes),
+            ("bluetooth-bin/QcaBluetooth.runtime", 0o644, marker_bytes),
+        ])
+        bt_cdhashes = {
+            "bt_bluetoothd_cdhash": btd_cdhash,
+            "bt_bluetool_cdhash": bluetool_cdhash,
+            "bt_type0_cdhash": type0_cdhash,
+        }
+
     filtered.sort(key=lambda item: item[0])
     merged_addon = pack_ngpuadd2(filtered)
     args.out_addon.parent.mkdir(parents=True, exist_ok=True)
@@ -236,15 +312,21 @@ def main() -> int:
     extras = set(trust.get("extra_cdhashes", []))
     extras.add(sup_cdhash)
     extras.add(cache_cdhash)
+    for v in bt_cdhashes.values():
+        extras.add(v)
     trust["extra_cdhashes"] = sorted(extras)
     trust["wifi_supplicant_cdhash"] = sup_cdhash
     trust["wifi_launchd_cache_cdhash"] = cache_cdhash
+    for k, v in bt_cdhashes.items():
+        trust[k] = v
     args.out_trust_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_trust_json.write_text(json.dumps(trust, indent=2) + "\n", encoding="utf-8")
 
-    print(f"MERGED_LAUNCHD_JOBS {orig_jobs} -> {orig_jobs + 1} ({len(merged_plist)} B)")
+    print(f"MERGED_LAUNCHD_JOBS {orig_jobs} -> {orig_jobs + 1} ({len(merged_plist)} B, bt={enable_bt})")
     print(f"LAUNCHD_CACHE_CDHASH {cache_cdhash}")
     print(f"SUPPLICANT_CDHASH {sup_cdhash}")
+    for k, v in bt_cdhashes.items():
+        print(f"{k.upper()} {v}")
     print(f"OUT_ADDON {args.out_addon} ({len(merged_addon)} B, {len(filtered)} entries)")
     return 0
 

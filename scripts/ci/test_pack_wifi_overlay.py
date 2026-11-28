@@ -59,20 +59,40 @@ class PackWifiOverlayTests(unittest.TestCase):
             "VersionNumber": 7,
             "LaunchDaemons": {
                 "/System/Library/LaunchDaemons/com.apple.wifid.plist": {"Label": "com.apple.wifid"},
+                MOD.BLUETOOL_JOB_KEY: {
+                    "Label": "com.apple.BlueTool",
+                    "ProgramArguments": ["/usr/sbin/BlueTool", "-R"],
+                    "UserName": "mobile",
+                    "EnablePressuredExit": True,
+                    "ThrottleInterval": 0,
+                },
             },
         }
         orig_bytes = plistlib.dumps(orig_dict, fmt=plistlib.FMT_BINARY)
         merged_bytes, orig_count = MOD.merge_launchd_cache_bytes(orig_bytes)
-        self.assertEqual(orig_count, 1)
+        self.assertEqual(orig_count, 2)
 
         merged = plistlib.loads(merged_bytes)
-        self.assertEqual(len(merged["LaunchDaemons"]), 2)
+        self.assertEqual(len(merged["LaunchDaemons"]), 3)
         self.assertIn("/System/Library/LaunchDaemons/com.apple.wifid.plist", merged["LaunchDaemons"])
         job = merged["LaunchDaemons"][MOD.SUPPLICANT_JOB_KEY]
         self.assertEqual(job["Label"], "org.unixnu.wifi.supplicant")
         self.assertEqual(job["ProgramArguments"][0], "/usr/libexec/unixnu-wpa_supplicant")
         self.assertTrue(job["RunAtLoad"])
         self.assertTrue(job["KeepAlive"])
+        # Without enable_bt, com.apple.BlueTool remains stock mobile.
+        self.assertEqual(merged["LaunchDaemons"][MOD.BLUETOOL_JOB_KEY]["UserName"], "mobile")
+
+        # With enable_bt=True, com.apple.BlueTool is promoted to root with transactions enabled.
+        merged_bt_bytes, orig_count_bt = MOD.merge_launchd_cache_bytes(orig_bytes, enable_bt=True)
+        self.assertEqual(orig_count_bt, 2)
+        merged_bt = plistlib.loads(merged_bt_bytes)
+        bt_job = merged_bt["LaunchDaemons"][MOD.BLUETOOL_JOB_KEY]
+        self.assertEqual(bt_job["UserName"], "root")
+        self.assertTrue(bt_job["EnableTransactions"])
+        self.assertFalse(bt_job["EnablePressuredExit"])
+        self.assertEqual(bt_job["ThrottleInterval"], 3)
+        self.assertEqual(bt_job["ProgramArguments"], ["/usr/sbin/BlueTool", "-R"])
 
         # Reject double injection.
         with self.assertRaises(ValueError):
