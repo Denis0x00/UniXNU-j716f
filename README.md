@@ -62,18 +62,28 @@ scripts/
   `GopFramebuffer` (`NativeLegacyDisplay` + `NativeGOPPresenter`),
   `AppleKeyStoreState` (`aks=1`), and `NativeHidInput` (`IOHIDDevice`, 207-slot
   21H461 ABI verified) together with J716F board drivers:
-  - **Storage & Memory**: `R41UfsTransport` poll-yield/retry hardening eliminated
-    post-Hello UFS quarantine (0 errors through 240+ APFS `disk5` transactions).
-    Default boots remain strictly read-only on UFS with a volatile 2-level sparse
-    RAM store (1024 MiB cap, zero UFS writes) for `/private/var` (`data-reset=1
-    data-fua=1`); opt-in persistent UFS Data storage (`j716f-data-persist=1` RO
-    probe / `j716f-data-persist=2` RW direct) is guarded by a one-shot immutable
-    write window strictly between `SHNGROOT + 64 MiB` and `userdata_end - 1 GiB`
-    and hardware-verified across multi-reboot sessions (~1.1 GiB persisted, 0
-    errors). Contiguous XNU RAM is expanded to **4.25 GiB (`0x110000000`)**
-    inside `uefi-j716f`'s merged `High RAM` window, with remaining free low/high
-    DRAM exported via `/chosen/darwinboot-memory-outside` for the **~909 MiB
-    dynamic GPU WC VRAM pool** and **64 MiB 32-bit WCN DMA arena**.
+  - **Storage, 8-Slot UFS / GIC SPI 265 & Built-In Apps (verified on hardware)**:
+    Converged `R41UfsTransport` + `R41Entry` onto upstream `ShengUfs` semantics:
+    **8-slot concurrent UTP queue** (even UTRD entries `0,2,...,14` for 64-byte
+    cache-line isolation), **SM8250 GIC SPI 265** completion interrupts
+    (`irq=1`, spin-then-sleep), standard `data-persist=1/2` and
+    `log-reserve=<MiB>` boot-args, and exported `native_ufs_part_find`,
+    `native_ufs_part_read`, `native_ufs_dme_get`, `native_ufs_slot_stats`, and
+    `native_ufs_stats_text` C ABI while keeping r38 UEFI handoff, zero EL1 SMMU
+    writes, and the one-shot immutable `WriteWindow` strictly between
+    `SHNGROOT + 64 MiB` and `userdata_end - log_reserve`. Default boots remain
+    strictly read-only on UFS (1024 MiB volatile sparse RAM store); opt-in
+    **25 GiB persistent UFS Data** (`data-persist=2`) and **full built-in iPadOS
+    apps** (`owner-staged-apps=1` read-only `bindfs` union of sealed OS
+    `/private/var/staged_system_apps` over `/Applications` with `bindfs_vget` +
+    dynamic LaunchServices cache refresh) are hardware-verified across fresh
+    init and reboot resume into SpringBoard desktop (`DATA state=2 hdr=0 gpt=0/0
+    wb=1 first_lba=23877426 present=87324 err=0`, `UFS slots=8/8 waits=952
+    irq=1(236172/13330) err=0/0 quar=0`, `APPS union=5/0`). Contiguous XNU RAM
+    is expanded to **4.25 GiB (`0x110000000`)** inside `uefi-j716f`'s merged
+    `High RAM` window, with remaining free low/high DRAM exported via
+    `/chosen/darwinboot-memory-outside` for the **~909 MiB dynamic GPU WC VRAM
+    pool** and **64 MiB 32-bit WCN DMA arena**.
   - **Display & Backlight**: Zero-copy **SM8250 DPU 6.0 direct scanout**
     (`dpu-scanout=2`, Display APPS SMMU CB 4 Stage-1 4 KiB translation, 437/437
     VIG0+VIG1 flips, 0 SMMU faults) and **RM692E6 AMOLED DSI0 CoreBrightness
@@ -126,9 +136,8 @@ scripts/
     coexisting with `BTAudioHALPlugin.driver`; verified live stereo output +
     Safari WebKit microphone capture `in_pk=24514`, `in_miss=0`, `err=0`).
 
-Next milestones: native USB (`QcomDwc3`), SLPI sensors, and upstream `ShengUfs`
-SM8250 convergence. See [porting.toml](porting.toml) for the full structured
-per-area record.
+Next milestones: native USB (`QcomDwc3`) and SLPI sensors. See
+[porting.toml](porting.toml) for the full structured per-area record.
 
 ## Building with Official `./unixnu`
 

@@ -56,7 +56,13 @@ struct SparseUfsFake {
   uint64_t cached_write_cmds = 0;
   uint64_t sync_cmds = 0;
   uint64_t clean_inv_data_ops = 0;
+  uint64_t dme_get_cmds = 0;
+  uint32_t uic_arg1 = 0;
+  uint32_t uic_arg2 = 0;
+  uint32_t uic_arg3 = 0;
+  bool use_multi_slot = false;
   bool inject_fatal_hci = false;
+  std::unordered_map<uint64_t, std::array<uint8_t, kBlockBytes>> sparse_lun4;
 
   ~SparseUfsFake() { free(aligned_dma); }
 
@@ -66,6 +72,14 @@ struct SparseUfsFake {
     std::array<uint8_t, kBlockBytes> blk{};
     blk.fill(0);
     return sparse_lun0.emplace(lba, blk).first->second;
+  }
+
+  std::array<uint8_t, kBlockBytes> &lun4Ref(uint64_t lba) {
+    auto it = sparse_lun4.find(lba);
+    if (it != sparse_lun4.end()) return it->second;
+    std::array<uint8_t, kBlockBytes> blk{};
+    blk.fill(0);
+    return sparse_lun4.emplace(lba, blk).first->second;
   }
 
   void buildDisk() {
@@ -124,6 +138,36 @@ struct SparseUfsFake {
     uint8_t digest[32] = {};
     sha256Compute(m, 4064, digest);
     memcpy(m + 4064, digest, 32);
+
+    // LUN 4 GPT with modem_a for native_ufs_part_find() verification.
+    sparse_lun4.clear();
+    std::vector<uint8_t> l4_entries(128 * 128, 0);
+    uint8_t *me = l4_entries.data();
+    me[0] = 0x11; me[16] = 2;
+    putLe64(me + 32, 2048ULL);
+    putLe64(me + 40, 2048ULL + 40960ULL - 1ULL);
+    const char *m_name = "modem_a";
+    for (size_t i = 0; m_name[i]; ++i) {
+      me[56 + 2 * i] = static_cast<uint8_t>(m_name[i]);
+      me[56 + 2 * i + 1] = 0;
+    }
+    const uint32_t l4_crc = ieeeCrc32(l4_entries.data(), l4_entries.size());
+    for (uint64_t b = 0; b < 4; ++b) {
+      memcpy(lun4Ref(2 + b).data(), l4_entries.data() + b * kBlockBytes, kBlockBytes);
+    }
+    uint8_t *l4h = lun4Ref(1).data();
+    putLe64(l4h + 0, 0x5452415020494645ULL);
+    putLe32(l4h + 8, 0x00010000U);
+    putLe32(l4h + 12, 92U);
+    putLe64(l4h + 24, 1);
+    putLe64(l4h + 32, kLun4Blocks - 1);
+    putLe64(l4h + 40, 16);
+    putLe64(l4h + 48, kLun4Blocks - 16);
+    putLe64(l4h + 72, 2);
+    putLe32(l4h + 80, 128);
+    putLe32(l4h + 84, 128);
+    putLe32(l4h + 88, l4_crc);
+    putLe32(l4h + 16, ieeeCrc32(l4h, 92));
   }
 
   void loadRecord(const R35Record &r) {
@@ -184,8 +228,19 @@ struct SparseUfsFake {
         const uint32_t blks = (uint32_t(cmd[23]) << 8) | cmd[24];
         assert(blks >= 1 && blks <= kMaxChunkBlocks);
         if (lun == kKnownLun) {
-          assert(lba == kKnownLba && blks == 1);
-          memcpy(data, j716f_first_block::reference, kBlockBytes);
+          if (lba == kKnownLba && blks == 1) {
+            memcpy(data, j716f_first_block::reference, kBlockBytes);
+          } else {
+            assert(uint64_t(lba) + blks <= kLun4Blocks);
+            for (uint32_t i = 0; i < blks; ++i) {
+              auto it = sparse_lun4.find(uint64_t(lba) + i);
+              if (it != sparse_lun4.end()) {
+                memcpy(data + size_t(i) * kBlockBytes, it->second.data(), kBlockBytes);
+              } else {
+                memset(data + size_t(i) * kBlockBytes, 0, kBlockBytes);
+              }
+            }
+          }
         } else {
           assert(lun == kUserLun && uint64_t(lba) + blks <= kLun0Blocks);
           for (uint32_t i = 0; i < blks; ++i) {
@@ -243,6 +298,8 @@ bool cbRead32(void *ctx, uint64_t pa, uint32_t *out) {
   }
   for (unsigned i = 0; i < R35_HCI_WORDS; ++i)
     if (pa == hciAddress(i)) { *out = hw.hci[i]; return true; }
+  if (pa == R35_HCI_BASE + 0x98) { *out = hw.uic_arg2; return true; }
+  if (pa == R35_HCI_BASE + 0x9C) { *out = hw.uic_arg3; return true; }
   static const unsigned hdr_off[4] = {0x20, 0x24, 0x28, 0x00};
   for (unsigned i = 0; i < 4; ++i)
     if (pa == R35_SMMU_BASE + hdr_off[i]) { *out = hw.headers[i]; return true; }
@@ -269,9 +326,20 @@ bool cbRead64(void *ctx, uint64_t pa, uint64_t *out) {
 bool cbWrite32(void *ctx, uint64_t pa, uint32_t val) {
   auto &hw = *static_cast<SparseUfsFake *>(ctx);
   if (pa == R35_HCI_BASE + 0x20) { hw.hci[R35Is] &= ~val; return true; }
+  if (pa == R35_HCI_BASE + 0x24) { hw.hci[R35Ie] = val; return true; }
   if (pa == R35_HCI_BASE + 0x50) { hw.hci[R35TransferBaseLow] = val; return true; }
   if (pa == R35_HCI_BASE + 0x54) { hw.hci[R35TransferBaseHigh] = val; return true; }
   if (pa == R35_HCI_BASE + 0x60) { hw.hci[R35TransferRunStop] = val; return true; }
+  if (pa == R35_HCI_BASE + 0x94) { hw.uic_arg1 = val; return true; }
+  if (pa == R35_HCI_BASE + 0x98) { hw.uic_arg2 = val; return true; }
+  if (pa == R35_HCI_BASE + 0x9C) { hw.uic_arg3 = val; return true; }
+  if (pa == R35_HCI_BASE + 0x90 && val == 0x01U) {
+    ++hw.dme_get_cmds;
+    hw.uic_arg2 = 0U;
+    hw.uic_arg3 = ((hw.uic_arg1 >> 16) == 0x1571U) ? 4U : 0x5A5AU;  // HS-G4
+    hw.hci[R35Is] |= (1U << 10);
+    return true;
+  }
   if (pa == R35_HCI_BASE + 0x58) {
     hw.hci[R35TransferDoorbell] = val;
     if (val & 1U) hw.handleDoorbell();
@@ -293,11 +361,12 @@ bool cbCache(void *ctx, sm8250_ufs::CacheOp op, size_t off, size_t) {
 }
 bool cbAllocDma(void *ctx, sm8250_ufs::DmaView *out) {
   auto &hw = *static_cast<SparseUfsFake *>(ctx);
+  const size_t bytes = hw.use_multi_slot ? kMultiSlotDmaBytes : kDmaBytes;
   void *mem = nullptr;
-  if (posix_memalign(&mem, 4096, kDmaBytes) != 0 || !mem) return false;
-  memset(mem, 0, kDmaBytes);
+  if (posix_memalign(&mem, 4096, bytes) != 0 || !mem) return false;
+  memset(mem, 0, bytes);
   hw.aligned_dma = static_cast<uint8_t *>(mem);
-  out->cpu = hw.aligned_dma; out->physical = hw.dma_pa; out->bytes = kDmaBytes;
+  out->cpu = hw.aligned_dma; out->physical = hw.dma_pa; out->bytes = bytes;
   return true;
 }
 void cbLock(void *ctx) { auto &hw = *static_cast<SparseUfsFake *>(ctx); assert(hw.lock_depth == 0); ++hw.lock_depth; }
@@ -375,6 +444,7 @@ bool copySink(void *ctx, uint64_t off, const uint8_t *src, size_t len) {
 
 int main() {
   SparseUfsFake fake;
+  fake.use_multi_slot = true;
   fake.loadRecord(makeRecord());
 
   Platform plat{&fake, cbReadRam, cbRead32, cbRead64, cbWrite32, cbBarrier,
@@ -385,8 +455,18 @@ int main() {
   InitReport rep = tr.initialize(plat, budget, j716f_first_block::reference);
   assert(rep.error == Error::None);
   assert(tr.online());
+  assert(tr.slotCount() == kMaxSlots);
   assert(rep.gpt.manifest.valid);
   assert(!tr.writeWindow().armed);
+
+  // Verify GIC SPI 265 IE=1 interrupt mode toggle & custom log-reserve bounds.
+  assert(tr.enableInterruptMode());
+  assert(fake.hci[R35Ie] == 1U);
+  {
+    uint64_t rmin = 0, rmax = 0;
+    assert(tr.computeDataStoreBounds(&rmin, &rmax, 131072ULL));  // 512 MiB log-reserve
+    assert(rmax == SparseUfsFake::kUdLastLba + 1ULL - 131072ULL);
+  }
 
   // Save untouched GPT LBA 1 and SHNGROOT LBA 0 copies to assert immutability at the end.
   const auto orig_gpt_hdr = fake.blockRef(1);
@@ -419,13 +499,25 @@ int main() {
   assert(!tr.armWriteWindow(min_lba, UINT64_MAX));
   assert(!tr.writeWindow().armed);
 
-  // 4. Arm realistic 16 GiB Data store (4,194,433 blocks) at end of allowed range.
-  const uint64_t store_blocks = 4194433ULL;
+  // 4. Arm realistic 25 GiB Data store (6,553,800 blocks) at end of allowed range.
+  const uint64_t store_blocks = 6553800ULL;
   const uint64_t first_lba = max_excl - store_blocks;
   assert(tr.armWriteWindow(first_lba, store_blocks));
   assert(tr.writeWindow().armed);
   assert(tr.writeWindow().first_lba == first_lba);
   assert(tr.writeWindow().block_count == store_blocks);
+
+  // 4b. Upstream ShengUfs partition discovery (LUN 0 userdata + LUN 4 modem_a) & DME_GET.
+  std::vector<uint8_t> scratch(kBlockBytes, 0);
+  uint32_t found_lun = 99;
+  uint64_t found_first = 0, found_blocks = 0;
+  assert(tr.findPartition("userdata", scratch.data(), &found_lun, &found_first, &found_blocks));
+  assert(found_lun == kUserLun && found_first == SparseUfsFake::kUdFirstLba);
+  assert(tr.findPartition("modem_a", scratch.data(), &found_lun, &found_first, &found_blocks));
+  assert(found_lun == kKnownLun && found_first == 2048ULL && found_blocks == 40960ULL);
+  assert(!tr.findPartition("nonexistent_part", scratch.data(), &found_lun, &found_first, &found_blocks));
+  uint32_t gear = 0;
+  assert(tr.dmeGet(0x1571U, 0U, &gear) && gear == 4U && fake.dme_get_cmds == 1);
 
   // 5. Immutable one-shot: second armWriteWindow must be rejected.
   assert(!tr.armWriteWindow(min_lba, 64));
@@ -495,14 +587,17 @@ int main() {
   // 10. GPT header and SHNGROOT manifest remained bit-for-bit untouched.
   assert(fake.blockRef(1) == orig_gpt_hdr);
   assert(fake.blockRef(SparseUfsFake::kUdFirstLba) == orig_shngroot);
+  tr.disableInterruptMode();
+  assert(fake.hci[R35Ie] == 0U);
 
-  printf("PASS J716fPersistentStoreTest: bounds=[%llu..%llu) win=%llu+%llu wr=%llu/%llub sync=%llu quar=ok\n",
+  printf("PASS J716fPersistentStoreTest: bounds=[%llu..%llu) win25g=%llu+%llu wr=%llu/%llub sync=%llu slots=%u quar=ok\n",
          static_cast<unsigned long long>(min_lba),
          static_cast<unsigned long long>(max_excl),
          static_cast<unsigned long long>(first_lba),
          static_cast<unsigned long long>(store_blocks),
          static_cast<unsigned long long>(st.write_commands),
          static_cast<unsigned long long>(st.blocks_written),
-         static_cast<unsigned long long>(st.sync_commands));
+         static_cast<unsigned long long>(st.sync_commands),
+         tr.slotCount());
   return 0;
 }

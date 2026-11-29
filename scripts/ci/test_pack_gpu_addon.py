@@ -99,20 +99,25 @@ class PackGpuAddonTests(unittest.TestCase):
         default_args = PACK.default_phase4b_kernel_args()
         self.assertIn("data-reset=1", default_args)
         self.assertIn("data-fua=1", default_args)
+        self.assertIn("owner-staged-apps=1", default_args)
         self.assertNotIn("fb-gpu=1", default_args)
-        self.assertNotIn("j716f-data-persist=2", default_args)
+        self.assertNotIn("data-persist=2", default_args)
 
         persist_args = PACK.default_phase4b_kernel_args(
             ["custom=1"], fb_gpu=True, data_persist=2, data_reset=False
         )
-        self.assertIn("j716f-data-persist=2", persist_args)
+        self.assertIn("data-persist=2", persist_args)
+        self.assertIn("owner-staged-apps=1", persist_args)
         self.assertIn("fb-gpu=1", persist_args)
         self.assertIn("custom=1", persist_args)
         self.assertNotIn("data-reset=1", persist_args)
 
-        reset_args = PACK.default_phase4b_kernel_args(data_persist=2, data_reset=True)
-        self.assertIn("j716f-data-persist=2", reset_args)
+        reset_args = PACK.default_phase4b_kernel_args(
+            data_persist=2, data_reset=True, owner_staged_apps=False
+        )
+        self.assertIn("data-persist=2", reset_args)
         self.assertIn("data-reset=1", reset_args)
+        self.assertNotIn("owner-staged-apps=1", reset_args)
 
         smooth_args = PACK.default_phase4b_kernel_args(fb_gpu=True, smooth=True, data_persist=2)
         self.assertEqual(smooth_args.count("fb-gpu=1"), 1)
@@ -126,6 +131,13 @@ class PackGpuAddonTests(unittest.TestCase):
             "disable-watchdogd=1",
         ):
             self.assertIn(expected, smooth_args)
+
+    def test_set_payload_adt_persistent_data(self) -> None:
+        sample = "[payload.adt]\npacked_data_ramdisk = true\nowned_memory_size = 0x110000000\n"
+        updated = PACK._set_payload_adt_persistent_data(sample, True)
+        self.assertIn("packed_data_ramdisk = true\npersistent_data = true\n", updated)
+        self.assertEqual(PACK._set_payload_adt_persistent_data(updated, True), updated)
+        self.assertEqual(PACK._set_payload_adt_persistent_data(sample, False), sample)
 
     def test_resolve_stage7_out_dir_prefers_default_j716f_with_fallback(self) -> None:
         import tempfile
@@ -165,6 +177,10 @@ class PackGpuAddonTests(unittest.TestCase):
         self.assertEqual(PACK.parse_args(base).menu_timeout, 1)
         self.assertEqual(PACK.parse_args(base + ["--menu-timeout", "0"]).menu_timeout, 0)
         self.assertEqual(PACK.parse_args(base + ["--menu-timeout", "-1"]).menu_timeout, -1)
+        self.assertFalse(PACK.parse_args(base).persistent_adt)
+        self.assertTrue(PACK.parse_args(base + ["--persistent-adt"]).persistent_adt)
+        self.assertFalse(PACK.parse_args(base).no_owner_staged_apps)
+        self.assertTrue(PACK.parse_args(base + ["--no-owner-staged-apps"]).no_owner_staged_apps)
 
     def test_replace_payload_timeout(self) -> None:
         sample = "[payload]\nsize_mib = 80\ntimeout = -1\ntools = true\n"

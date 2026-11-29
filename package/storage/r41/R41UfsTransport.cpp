@@ -21,6 +21,9 @@ constexpr uint32_t kUfsSmr4e0 = 0x800004e0U;
 constexpr uint32_t kUfsSmrE0 = 0x800000e0U;
 constexpr uint32_t kHciFatalMask = 0x71880U;
 constexpr uint32_t kHciInitFatalMask = 0x71884U;
+constexpr uint32_t kIsUtrcsBit = 1U << 0;
+constexpr uint32_t kIsUccsBit = 1U << 10;
+constexpr uint32_t kUtrdIntBit = 1U << 24;
 
 struct BusyGuard {
   unsigned &flag;
@@ -160,6 +163,12 @@ bool windowSliceSink(void *ctx, uint64_t byte_off, const uint8_t *src, size_t by
   return true;
 }
 
+bool copyBlockSink(void *ctx, uint64_t byte_off, const uint8_t *src, size_t bytes) {
+  uint8_t *dst = static_cast<uint8_t *>(ctx);
+  copyBytes(dst + byte_off, src, bytes);
+  return true;
+}
+
 uint8_t g_init_block[kBlockBytes] = {};
 
 }  // namespace
@@ -255,11 +264,15 @@ bool Transport::failInit(Error e, uint64_t addr) {
 
 void Transport::quarantine(uint32_t reason) {
   __atomic_store_n(&online_, 0U, __ATOMIC_RELEASE);
-  __atomic_store_n(&quarantined_, 1U, __ATOMIC_RELEASE);
+  const unsigned first = (__atomic_exchange_n(&quarantined_, 1U, __ATOMIC_ACQ_REL) == 0U);
   write_window_.armed = false;
   report_.phase = Phase::Quarantined;
-  if (token_.lease_id) {
+  if (first && token_.lease_id) {
+    LockGuard guard(platform_);
     (void)apps_smmu_owner_quarantine(&token_, 0x52343100U | (reason & 0xFFU));
+    if (platform_.wake_slot_free) {
+      platform_.wake_slot_free(platform_.context, &slot_free_mask_);
+    }
   }
 }
 
@@ -272,13 +285,31 @@ bool Transport::read64(uint64_t pa, uint64_t &out) {
 }
 
 bool Transport::writeHci32(uint32_t offset, uint32_t val) {
-  if (!((offset == 0x20 && val == 1) ||
-        (offset == 0x58 && val == 1) ||
-        (offset == 0x60 && val <= 1) ||
-        (offset == 0x50 && val == static_cast<uint32_t>(dma_.physical)) ||
-        (offset == 0x54 && val == static_cast<uint32_t>(dma_.physical >> 32)))) {
-    return false;
+  bool allowed = false;
+  if (offset == 0x20 && (val == kIsUtrcsBit || val == kIsUccsBit)) {
+    allowed = true;
+  } else if (offset == 0x24 && val <= kIsUtrcsBit) {
+    allowed = true;
+  } else if (offset == 0x58 && val != 0U && (val & (val - 1U)) == 0U) {
+    for (unsigned s = 0; s < slot_count_; ++s) {
+      if (val == slots_[s].bit) {
+        allowed = true;
+        break;
+      }
+    }
+  } else if (offset == 0x60 && val <= 1U) {
+    allowed = true;
+  } else if (offset == 0x50 && val == static_cast<uint32_t>(dma_.physical)) {
+    allowed = true;
+  } else if (offset == 0x54 && val == static_cast<uint32_t>(dma_.physical >> 32)) {
+    allowed = true;
+  } else if (offset == 0x90 && val == 0x01U) {
+    // Read-only UIC DME_GET only.
+    allowed = true;
+  } else if (offset == 0x94 || offset == 0x98 || offset == 0x9C) {
+    allowed = true;
   }
+  if (!allowed) return false;
   return platform_.barrier(platform_.context) &&
          platform_.write32(platform_.context, kHciBase + offset, val) &&
          platform_.barrier(platform_.context);
@@ -292,6 +323,83 @@ bool Transport::cacheOp(sm8250_ufs::CacheOp op, size_t off, size_t bytes) {
   return platform_.barrier(platform_.context) &&
          platform_.cache(platform_.context, op, first, end - first) &&
          platform_.barrier(platform_.context);
+}
+
+void Transport::configureSlots(unsigned count) {
+  if (count == 0) count = 1;
+  if (count > kMaxSlots) count = kMaxSlots;
+  slot_count_ = count;
+  slot_free_mask_ = (count == 32) ? 0xFFFFFFFFU : ((1U << count) - 1U);
+  slots_in_use_ = 0;
+  slots_peak_ = 0;
+  slot_waiters_ = 0;
+  slot_waits_ = 0;
+  __atomic_store_n(&outstanding_mask_, 0U, __ATOMIC_RELEASE);
+
+  for (unsigned s = 0; s < count; ++s) {
+    SlotLayout &sl = slots_[s];
+    sl.index = s;
+    sl.entry = 2U * s;
+    sl.bit = 1U << sl.entry;
+    sl.utrd_off = static_cast<size_t>(sl.entry) * 32U;  // 64 * s (own 64-byte cache line)
+    if (s == 0) {
+      sl.ucd_off = 4096U;
+      sl.rsp_off = 4608U;
+      sl.prdt_off = 5120U;
+      sl.data_off = kDataOffset;
+    } else {
+      sl.ucd_off = kExtraUcdOffset + static_cast<size_t>(s - 1U) * kExtraUcdStride;
+      sl.rsp_off = sl.ucd_off + 512U;
+      sl.prdt_off = sl.ucd_off + 1024U;
+      sl.data_off = kExtraDataOffset + static_cast<size_t>(s - 1U) * kMaxDataBytes;
+    }
+  }
+}
+
+int Transport::acquireSlot() {
+  LockGuard guard(platform_);
+  while (slot_free_mask_ == 0U) {
+    if (!online()) return -1;
+    ++slot_waits_;
+    if (platform_.wait_slot_free) {
+      ++slot_waiters_;
+      platform_.wait_slot_free(platform_.context, &slot_free_mask_);
+      if (slot_waiters_ > 0) --slot_waiters_;
+    } else {
+      return -1;
+    }
+  }
+  if (!online()) return -1;
+  const unsigned s = static_cast<unsigned>(__builtin_ctz(slot_free_mask_));
+  slot_free_mask_ &= ~(1U << s);
+  ++slots_in_use_;
+  if (slots_in_use_ > slots_peak_) slots_peak_ = slots_in_use_;
+  return static_cast<int>(s);
+}
+
+void Transport::releaseSlot(unsigned slot_idx) {
+  if (slot_idx >= slot_count_) return;
+  LockGuard guard(platform_);
+  slot_free_mask_ |= (1U << slot_idx);
+  if (slots_in_use_ > 0) --slots_in_use_;
+  if (slot_waiters_ > 0 && platform_.wake_slot_free) {
+    platform_.wake_slot_free(platform_.context, &slot_free_mask_);
+  }
+}
+
+bool Transport::enableInterruptMode() {
+  if (!online()) return false;
+  LockGuard guard(platform_);
+  if (!online()) return false;
+  if (!writeHci32(0x24, kIsUtrcsBit)) return false;
+  __atomic_store_n(&expected_ie_, kIsUtrcsBit, __ATOMIC_RELEASE);
+  return true;
+}
+
+void Transport::disableInterruptMode() {
+  LockGuard guard(platform_);
+  __atomic_store_n(&expected_ie_, 0U, __ATOMIC_RELEASE);
+  (void)writeHci32(0x24, 0U);
 }
 
 bool Transport::observeReadThunk(void *ctx, uint64_t pa, uint32_t *out) {
@@ -446,13 +554,15 @@ bool Transport::verifyHardware() {
 }
 
 bool Transport::verifyDmaRange(const sm8250_ufs::DmaView &dma) {
+  const bool single_ok = (dma.bytes == kDmaBytes);
+  const bool multi_ok = (dma.bytes == kMultiSlotDmaBytes);
   if (!dma.cpu || (reinterpret_cast<uintptr_t>(dma.cpu) & 4095U) ||
-      dma.bytes != kDmaBytes || !dma.physical || (dma.physical & 4095U) ||
+      (!single_ok && !multi_ok) || !dma.physical || (dma.physical & 4095U) ||
       dma.physical > UINT64_MAX - dma.bytes ||
       reinterpret_cast<uintptr_t>(dma.cpu) > UINTPTR_MAX - dma.bytes)
     return false;
   const rp::OwnedDmaLayout layout{
-      {dma.physical, dma.bytes},
+      {dma.physical, kDmaBytes},
       {dma.physical, 32},
       {dma.physical + 4096, 32},
       {dma.physical + 4608, 512},
@@ -489,6 +599,15 @@ bool Transport::setupOwnerAndQueue() {
     return failInit(Error::DmaAllocFailed, 0);
   report_.dma_physical = dma_.physical;
   if (!verifyDmaRange(dma_)) return failInit(Error::DmaRangeInvalid, dma_.physical);
+
+  const unsigned nutrs = (record_.after.hci[R35Cap] & 0x1FU) + 1U;
+  unsigned desired_slots = 1U;
+  if (dma_.bytes == kMultiSlotDmaBytes) {
+    const unsigned max_even = (nutrs + 1U) / 2U;
+    desired_slots = max_even < kMaxSlots ? max_even : kMaxSlots;
+    if (desired_slots == 0) desired_slots = 1U;
+  }
+  configureSlots(desired_slots);
 
   report_.phase = Phase::InstallOwner;
   claim_ = {};
@@ -552,7 +671,7 @@ bool Transport::setupOwnerAndQueue() {
   return true;
 }
 
-bool Transport::allowUpiuLocked(const uint8_t upiu[32], uint32_t data_bytes, DataDir dir) const {
+bool Transport::allowUpiu(const uint8_t upiu[32], uint32_t data_bytes, DataDir dir) const {
   if (dir != DataDir::ToDevice &&
       allowReadOnlyUpiu(upiu, data_bytes, dir == DataDir::FromDevice)) {
     return true;
@@ -590,15 +709,27 @@ bool Transport::allowUpiuLocked(const uint8_t upiu[32], uint32_t data_bytes, Dat
   return false;
 }
 
-Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t data_bytes,
-                                              DataDir dir) {
+Transport::CmdOutcome Transport::submitOnSlot(unsigned slot_idx, const uint8_t upiu[32],
+                                              uint32_t data_bytes, DataDir dir) {
   CmdOutcome out = {};
-  if (__atomic_load_n(&quarantined_, __ATOMIC_ACQUIRE)) return out;
-  if (!allowUpiuLocked(upiu, data_bytes, dir)) return out;
-  if (apps_smmu_owner_validate(&token_, &claim_) != APPS_SMMU_OK) {
+  if (slot_idx >= slot_count_ || __atomic_load_n(&quarantined_, __ATOMIC_ACQUIRE)) return out;
+  if (!allowUpiu(upiu, data_bytes, dir)) return out;
+  AppsSmmuResult owner_rc = APPS_SMMU_OK;
+  {
+    LockGuard guard(platform_);
+    owner_rc = apps_smmu_owner_validate(&token_, &claim_);
+  }
+  if (owner_rc != APPS_SMMU_OK) {
+    if (platform_.log_fault) {
+      platform_.log_fault(platform_.context, "owner-validate",
+                          static_cast<uint32_t>(owner_rc), 0U, 0U, 0U, slot_idx, 0ULL);
+    }
     quarantine(static_cast<uint32_t>(Error::OwnerFailed));
     return out;
   }
+
+  const SlotLayout &sl = slots_[slot_idx];
+  const uint32_t ie_want = __atomic_load_n(&expected_ie_, __ATOMIC_ACQUIRE);
 
   uint32_t hce = 0, hcs = 0, ie = 0, is = 0, db = 0, tdb = 0, rsr = 0, lo = 0, hi = 0;
   if (!platform_.barrier(platform_.context) ||
@@ -607,8 +738,8 @@ Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t d
       !read32(kHciBase + 0x58, db) || !read32(kHciBase + 0x78, tdb) ||
       !read32(kHciBase + 0x60, rsr) || !read32(kHciBase + 0x50, lo) ||
       !read32(kHciBase + 0x54, hi) ||
-      hce != 1U || (hcs & 3U) != 3U || ie != 0U || (is & kHciFatalMask) != 0U ||
-      db != 0U || tdb != 0U || rsr != 1U ||
+      hce != 1U || (hcs & 3U) != 3U || ie != ie_want || (is & kHciFatalMask) != 0U ||
+      (db & sl.bit) != 0U || tdb != 0U || rsr != 1U ||
       (static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32)) != dma_.physical) {
     if (platform_.log_fault) {
       platform_.log_fault(platform_.context, "pre-submit", is, db, tdb, rsr, 0U, 0ULL);
@@ -617,42 +748,54 @@ Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t d
     return out;
   }
 
-  clearBytes(dma_.cpu, 64);
-  clearBytes(dma_.cpu + 4096, 1088);
+  uint8_t *utrd = dma_.cpu + sl.utrd_off;
+  uint8_t *ucd = dma_.cpu + sl.ucd_off;
+  uint8_t *prdt = dma_.cpu + sl.prdt_off;
+  clearBytes(utrd, 64);
+  clearBytes(ucd, 1088);
+
   const uint32_t dir_bits = (dir == DataDir::FromDevice) ? (2U << 25)
                           : (dir == DataDir::ToDevice)   ? (1U << 25)
                                                          : 0U;
-  storeLe32(dma_.cpu + 0, 0x10000000U | dir_bits);
-  storeLe32(dma_.cpu + 8, 15U);
-  storeLe32(dma_.cpu + 16, static_cast<uint32_t>(dma_.physical + 4096));
-  storeLe32(dma_.cpu + 20, static_cast<uint32_t>((dma_.physical + 4096) >> 32));
-  storeLe32(dma_.cpu + 24, 128U | (128U << 16));
-  storeLe32(dma_.cpu + 28, (data_bytes ? 1U : 0U) | (256U << 16));
+  const uint32_t int_bit = (ie_want != 0U) ? kUtrdIntBit : 0U;
+  const uint64_t ucd_pa = dma_.physical + sl.ucd_off;
+  storeLe32(utrd + 0, 0x10000000U | dir_bits | int_bit);
+  storeLe32(utrd + 8, 15U);
+  storeLe32(utrd + 16, static_cast<uint32_t>(ucd_pa));
+  storeLe32(utrd + 20, static_cast<uint32_t>(ucd_pa >> 32));
+  storeLe32(utrd + 24, 128U | (128U << 16));
+  storeLe32(utrd + 28, (data_bytes ? 1U : 0U) | (256U << 16));
 
-  copyBytes(dma_.cpu + 4096, upiu, 32);
+  copyBytes(ucd, upiu, 32);
   if (data_bytes) {
-    const uint64_t data_pa = dma_.physical + kDataOffset;
-    storeLe32(dma_.cpu + 5120, static_cast<uint32_t>(data_pa));
-    storeLe32(dma_.cpu + 5124, static_cast<uint32_t>(data_pa >> 32));
-    storeLe32(dma_.cpu + 5128, 0U);
-    storeLe32(dma_.cpu + 5132, data_bytes - 1U);
+    const uint64_t data_pa = dma_.physical + sl.data_off;
+    storeLe32(prdt + 0, static_cast<uint32_t>(data_pa));
+    storeLe32(prdt + 4, static_cast<uint32_t>(data_pa >> 32));
+    storeLe32(prdt + 8, 0U);
+    storeLe32(prdt + 12, data_bytes - 1U);
   }
 
-  if (!cacheOp(sm8250_ufs::CacheOp::CleanInvalidate, 0, 64) ||
-      !cacheOp(sm8250_ufs::CacheOp::CleanInvalidate, 4096, 1088)) {
+  if (!cacheOp(sm8250_ufs::CacheOp::CleanInvalidate, sl.utrd_off, 64) ||
+      !cacheOp(sm8250_ufs::CacheOp::CleanInvalidate, sl.ucd_off, 1088)) {
     quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
     return out;
   }
   if (data_bytes) {
     const auto pre_op = (dir == DataDir::ToDevice) ? sm8250_ufs::CacheOp::CleanInvalidate
                                                    : sm8250_ufs::CacheOp::Invalidate;
-    if (!cacheOp(pre_op, kDataOffset, data_bytes)) {
+    if (!cacheOp(pre_op, sl.data_off, data_bytes)) {
       quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
       return out;
     }
   }
 
-  if (!writeHci32(0x20, 1U) || !writeHci32(0x58, 1U)) {
+  if (ie_want == 0U && !writeHci32(0x20, kIsUtrcsBit)) {
+    quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
+    return out;
+  }
+  __atomic_or_fetch(&outstanding_mask_, sl.bit, __ATOMIC_RELEASE);
+  if (!writeHci32(0x58, sl.bit)) {
+    __atomic_and_fetch(&outstanding_mask_, ~sl.bit, __ATOMIC_RELEASE);
     quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
     return out;
   }
@@ -668,6 +811,8 @@ Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t d
   uint64_t last_now = t0;
   for (uint32_t poll = 0; poll < budget_.command_max_polls; ++poll) {
     polls_used = poll + 1U;
+    const uint32_t seen_gen =
+        platform_.completion_gen ? platform_.completion_gen(platform_.context, slot_idx) : 0U;
     uint64_t now = 0;
     if (!read32(kHciBase + 0x58, db) || !read32(kHciBase + 0x78, tdb) ||
         !read32(kHciBase + 0x20, is) || !read32(kHciBase + 0x60, rsr) ||
@@ -681,14 +826,12 @@ Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t d
       return out;
     }
     last_now = now;
-    if (db == 0U && tdb == 0U) {
+    if ((db & sl.bit) == 0U) {
       done = true;
       break;
     }
     if (now - t0 >= budget_.command_timeout_ticks) {
-      // Re-check doorbell once after preemption before declaring timeout.
-      if (read32(kHciBase + 0x58, db) && read32(kHciBase + 0x78, tdb) &&
-          db == 0U && tdb == 0U) {
+      if (read32(kHciBase + 0x58, db) && (db & sl.bit) == 0U) {
         done = true;
         break;
       }
@@ -699,9 +842,9 @@ Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t d
       quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
       return out;
     }
-    // Fast-spin the first 64 polls (<100us) for hot reads, then yield cleanly
-    // so slow NAND GC reads or single-core CPU0 load never exhaust the budget.
-    if (poll >= 64U && (poll & 63U) == 0U && platform_.pause) {
+    if (ie_want != 0U && platform_.wait_completion) {
+      platform_.wait_completion(platform_.context, slot_idx, seen_gen, t0);
+    } else if (poll >= 64U && (poll & 63U) == 0U && platform_.pause) {
       platform_.pause(platform_.context);
     }
   }
@@ -713,20 +856,21 @@ Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t d
     quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
     return out;
   }
+  __atomic_and_fetch(&outstanding_mask_, ~sl.bit, __ATOMIC_RELEASE);
 
-  if (!cacheOp(sm8250_ufs::CacheOp::Invalidate, 0, 64) ||
-      !cacheOp(sm8250_ufs::CacheOp::Invalidate, 4608, 512)) {
+  if (!cacheOp(sm8250_ufs::CacheOp::Invalidate, sl.utrd_off, 64) ||
+      !cacheOp(sm8250_ufs::CacheOp::Invalidate, sl.rsp_off, 512)) {
     quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
     return out;
   }
   if (data_bytes && dir == DataDir::FromDevice &&
-      !cacheOp(sm8250_ufs::CacheOp::Invalidate, kDataOffset, data_bytes)) {
+      !cacheOp(sm8250_ufs::CacheOp::Invalidate, sl.data_off, data_bytes)) {
     quarantine(static_cast<uint32_t>(Error::ReadTransferFailed));
     return out;
   }
 
-  out.ocs = loadLe32(dma_.cpu + 8) & 0xFFU;
-  const uint8_t *rsp = dma_.cpu + 4608;
+  out.ocs = loadLe32(utrd + 8) & 0xFFU;
+  const uint8_t *rsp = dma_.cpu + sl.rsp_off;
   out.rsp_type = rsp[0] & 0x3FU;
   out.rsp_status = rsp[6];
   out.scsi_status = rsp[7];
@@ -739,34 +883,34 @@ Transport::CmdOutcome Transport::submitLocked(const uint8_t upiu[32], uint32_t d
   return out;
 }
 
-bool Transport::cmdNopLocked() {
+bool Transport::cmdNopSlot0() {
   uint8_t upiu[32] = {};
   upiu[0] = 0x00;
-  upiu[3] = next_tag_++;
-  const auto res = submitLocked(upiu, 0, DataDir::None);
+  upiu[3] = 0;
+  const auto res = submitOnSlot(0, upiu, 0, DataDir::None);
   return res.ok && res.rsp_type == 0x20 && res.rsp_status == 0;
 }
 
-bool Transport::cmdPowerModeLocked() {
+bool Transport::cmdPowerModeSlot0() {
   uint8_t upiu[32] = {};
   upiu[0] = 0x16;
-  upiu[3] = next_tag_++;
+  upiu[3] = 0;
   upiu[5] = 1;
   upiu[12] = 3;
   upiu[13] = 2;
-  const auto res = submitLocked(upiu, 0, DataDir::None);
+  const auto res = submitOnSlot(0, upiu, 0, DataDir::None);
   if (!res.ok || res.rsp_type != 0x36 || res.rsp_status != 0) return false;
-  return loadBe32(dma_.cpu + 4608 + 20) == 0x11U;
+  return loadBe32(dma_.cpu + slots_[0].rsp_off + 20) == 0x11U;
 }
 
-bool Transport::cmdTurLocked(uint8_t lun) {
+bool Transport::cmdTurSlot0(uint8_t lun) {
   for (unsigned attempt = 0; attempt <= budget_.tur_retries; ++attempt) {
     uint8_t upiu[32] = {};
     upiu[0] = 0x01;
     upiu[2] = lun;
-    upiu[3] = next_tag_++;
+    upiu[3] = 0;
     upiu[16] = 0x00;
-    const auto res = submitLocked(upiu, 0, DataDir::None);
+    const auto res = submitOnSlot(0, upiu, 0, DataDir::None);
     if (!res.ok || res.rsp_type != 0x21 || res.rsp_status != 0) return false;
     if (res.scsi_status == 0x00) return true;
     if (((res.scsi_status == 0x02 && res.sense_key == 0x06) ||
@@ -778,19 +922,19 @@ bool Transport::cmdTurLocked(uint8_t lun) {
   return false;
 }
 
-bool Transport::cmdReadCapacityLocked(uint8_t lun, LunInfo &out) {
+bool Transport::cmdReadCapacitySlot0(uint8_t lun, LunInfo &out) {
   out = {};
   uint8_t upiu[32] = {};
   upiu[0] = 0x01;
   upiu[1] = 0x40;
   upiu[2] = lun;
-  upiu[3] = next_tag_++;
+  upiu[3] = 0;
   upiu[15] = 8;
   upiu[16] = 0x25;
-  const auto res = submitLocked(upiu, 8, DataDir::FromDevice);
+  const auto res = submitOnSlot(0, upiu, 8, DataDir::FromDevice);
   if (!res.ok || res.rsp_type != 0x21 || res.rsp_status != 0 || res.scsi_status != 0)
     return false;
-  const uint8_t *d = dma_.cpu + kDataOffset;
+  const uint8_t *d = dma_.cpu + slots_[0].data_off;
   const uint32_t last_lba = loadBe32(d);
   const uint32_t blk_bytes = loadBe32(d + 4);
   if (blk_bytes != kBlockBytes || last_lba == 0 || last_lba == 0xFFFFFFFFU)
@@ -801,21 +945,23 @@ bool Transport::cmdReadCapacityLocked(uint8_t lun, LunInfo &out) {
   return true;
 }
 
-bool Transport::cmdRead10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks, uint8_t *dst) {
-  if (blocks == 0 || blocks > kMaxChunkBlocks || lba > 0xFFFFFFFFULL)
+bool Transport::cmdRead10Chunk(unsigned slot_idx, uint8_t lun, uint64_t lba,
+                               uint32_t blocks, uint8_t *dst) {
+  if (slot_idx >= slot_count_ || blocks == 0 || blocks > kMaxChunkBlocks || lba > 0xFFFFFFFFULL)
     return false;
   const LunInfo &info = (lun == kUserLun) ? report_.lun0 :
                         (lun == kKnownLun) ? report_.lun4 : LunInfo{};
   if (!info.ready || lba >= info.blocks || blocks > info.blocks - lba)
     return false;
 
+  const SlotLayout &sl = slots_[slot_idx];
   const uint32_t bytes = blocks * kBlockBytes;
   for (unsigned attempt = 0; attempt <= budget_.tur_retries; ++attempt) {
     uint8_t upiu[32] = {};
     upiu[0] = 0x01;
     upiu[1] = 0x40;
     upiu[2] = lun;
-    upiu[3] = next_tag_++;
+    upiu[3] = static_cast<uint8_t>(sl.entry);
     upiu[12] = static_cast<uint8_t>(bytes >> 24);
     upiu[13] = static_cast<uint8_t>(bytes >> 16);
     upiu[14] = static_cast<uint8_t>(bytes >> 8);
@@ -828,13 +974,16 @@ bool Transport::cmdRead10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks,
     upiu[23] = static_cast<uint8_t>(blocks >> 8);
     upiu[24] = static_cast<uint8_t>(blocks);
 
-    const auto res = submitLocked(upiu, bytes, DataDir::FromDevice);
+    const auto res = submitOnSlot(slot_idx, upiu, bytes, DataDir::FromDevice);
     if (!res.ok || res.rsp_type != 0x21 || res.rsp_status != 0) return false;
     if (res.scsi_status == 0x00) {
-      if (dst) copyBytes(dst, dma_.cpu + kDataOffset, bytes);
+      if (dst) copyBytes(dst, dma_.cpu + sl.data_off, bytes);
       __atomic_add_fetch(&read_commands_, 1ULL, __ATOMIC_RELAXED);
       __atomic_add_fetch(&blocks_read_, blocks, __ATOMIC_RELAXED);
-      if (blocks > max_chunk_blocks_) max_chunk_blocks_ = blocks;
+      uint32_t prev = __atomic_load_n(&max_chunk_blocks_, __ATOMIC_RELAXED);
+      while (blocks > prev && !__atomic_compare_exchange_n(
+                                  &max_chunk_blocks_, &prev, blocks, false,
+                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
       return true;
     }
     if ((res.scsi_status == 0x08 || res.scsi_status == 0x28) && attempt < budget_.tur_retries)
@@ -844,9 +993,9 @@ bool Transport::cmdRead10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks,
   return false;
 }
 
-bool Transport::cmdWrite10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks,
-                                      const uint8_t *src, bool fua) {
-  if (!write_window_.armed || lun != kUserLun || !src ||
+bool Transport::cmdWrite10Chunk(unsigned slot_idx, uint8_t lun, uint64_t lba, uint32_t blocks,
+                                const uint8_t *src, bool fua) {
+  if (slot_idx >= slot_count_ || !write_window_.armed || lun != kUserLun || !src ||
       blocks == 0 || blocks > kMaxChunkBlocks || lba > 0xFFFFFFFFULL) {
     return false;
   }
@@ -854,14 +1003,15 @@ bool Transport::cmdWrite10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks
   if (lba < write_window_.first_lba || lba >= win_end || blocks > win_end - lba) {
     return false;
   }
+  const SlotLayout &sl = slots_[slot_idx];
   const uint32_t bytes = blocks * kBlockBytes;
   for (unsigned attempt = 0; attempt <= budget_.tur_retries; ++attempt) {
-    copyBytes(dma_.cpu + kDataOffset, src, bytes);
+    copyBytes(dma_.cpu + sl.data_off, src, bytes);
     uint8_t upiu[32] = {};
     upiu[0] = 0x01;
     upiu[1] = 0x20;
     upiu[2] = lun;
-    upiu[3] = next_tag_++;
+    upiu[3] = static_cast<uint8_t>(sl.entry);
     upiu[12] = static_cast<uint8_t>(bytes >> 24);
     upiu[13] = static_cast<uint8_t>(bytes >> 16);
     upiu[14] = static_cast<uint8_t>(bytes >> 8);
@@ -875,12 +1025,15 @@ bool Transport::cmdWrite10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks
     upiu[23] = static_cast<uint8_t>(blocks >> 8);
     upiu[24] = static_cast<uint8_t>(blocks);
 
-    const auto res = submitLocked(upiu, bytes, DataDir::ToDevice);
+    const auto res = submitOnSlot(slot_idx, upiu, bytes, DataDir::ToDevice);
     if (!res.ok || res.rsp_type != 0x21 || res.rsp_status != 0) return false;
     if (res.scsi_status == 0x00) {
       __atomic_add_fetch(&write_commands_, 1ULL, __ATOMIC_RELAXED);
       __atomic_add_fetch(&blocks_written_, blocks, __ATOMIC_RELAXED);
-      if (blocks > max_chunk_blocks_) max_chunk_blocks_ = blocks;
+      uint32_t prev = __atomic_load_n(&max_chunk_blocks_, __ATOMIC_RELAXED);
+      while (blocks > prev && !__atomic_compare_exchange_n(
+                                  &max_chunk_blocks_, &prev, blocks, false,
+                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
       return true;
     }
     if ((res.scsi_status == 0x08 || res.scsi_status == 0x28) && attempt < budget_.tur_retries)
@@ -890,17 +1043,18 @@ bool Transport::cmdWrite10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks
   return false;
 }
 
-bool Transport::cmdSyncCache10Locked(uint8_t lun) {
-  if (!write_window_.armed || lun != kUserLun) return false;
+bool Transport::cmdSyncCache10(unsigned slot_idx, uint8_t lun) {
+  if (slot_idx >= slot_count_ || !write_window_.armed || lun != kUserLun) return false;
+  const SlotLayout &sl = slots_[slot_idx];
   for (unsigned attempt = 0; attempt <= budget_.tur_retries; ++attempt) {
     uint8_t upiu[32] = {};
     upiu[0] = 0x01;
     upiu[1] = 0x00;
     upiu[2] = lun;
-    upiu[3] = next_tag_++;
+    upiu[3] = static_cast<uint8_t>(sl.entry);
     upiu[16] = 0x35;
 
-    const auto res = submitLocked(upiu, 0, DataDir::None);
+    const auto res = submitOnSlot(slot_idx, upiu, 0, DataDir::None);
     if (!res.ok || res.rsp_type != 0x21 || res.rsp_status != 0) return false;
     if (res.scsi_status == 0x00) {
       __atomic_add_fetch(&sync_commands_, 1ULL, __ATOMIC_RELAXED);
@@ -913,7 +1067,7 @@ bool Transport::cmdSyncCache10Locked(uint8_t lun) {
   return false;
 }
 
-void Transport::parseShngRootLocked() {
+void Transport::parseShngRootSlot0() {
   GptSummary &g = report_.gpt;
   ShngRootManifest &m = g.manifest;
   m = {};
@@ -922,7 +1076,7 @@ void Transport::parseShngRootLocked() {
     m.status = 1;
     return;
   }
-  if (!cmdRead10ChunkLocked(kUserLun, g.userdata_first_lba, 1, g_init_block)) {
+  if (!cmdRead10Chunk(0, kUserLun, g.userdata_first_lba, 1, g_init_block)) {
     m.status = 1;
     return;
   }
@@ -1023,12 +1177,12 @@ void Transport::parseShngRootLocked() {
   m.valid = true;
 }
 
-bool Transport::scanLun0GptLocked() {
+bool Transport::scanLun0GptSlot0() {
   report_.phase = Phase::Lun0GptScan;
   GptSummary &g = report_.gpt;
   g = {};
 
-  if (!cmdRead10ChunkLocked(kUserLun, 1, 1, g_init_block))
+  if (!cmdRead10Chunk(0, kUserLun, 1, 1, g_init_block))
     return failInit(Error::Lun0GptReadFailed, 1);
 
   if (loadLe64(g_init_block) != 0x5452415020494645ULL)
@@ -1070,7 +1224,7 @@ bool Transport::scanLun0GptLocked() {
   uint32_t slot_index = 0;
 
   for (uint64_t b = 0; b < entry_blocks; ++b) {
-    if (!cmdRead10ChunkLocked(kUserLun, entry_lba + b, 1, g_init_block))
+    if (!cmdRead10Chunk(0, kUserLun, entry_lba + b, 1, g_init_block))
       return failInit(Error::Lun0GptReadFailed, entry_lba + b);
     const size_t chunk = remaining_bytes < kBlockBytes
                              ? static_cast<size_t>(remaining_bytes)
@@ -1097,7 +1251,7 @@ bool Transport::scanLun0GptLocked() {
     return failInit(Error::Lun0GptInvalid, entry_lba);
 
   g.entries_valid = true;
-  parseShngRootLocked();
+  parseShngRootSlot0();
   return true;
 }
 
@@ -1145,37 +1299,38 @@ InitReport Transport::initialize(const Platform &platform, const Budget &budget,
   }
   platform_ = platform;
   budget_ = budget;
+  __atomic_store_n(&expected_ie_, 0U, __ATOMIC_RELEASE);
 
   if (!verifyRecord() || !verifyHardware() || !setupOwnerAndQueue()) {
     return report_;
   }
 
   report_.phase = Phase::CommandNop;
-  if (!cmdNopLocked()) {
+  if (!cmdNopSlot0()) {
     quarantine(static_cast<uint32_t>(Error::NopFailed));
     failInit(Error::NopFailed, kHciBase + 0x58);
     return report_;
   }
   report_.phase = Phase::CommandPowerMode;
-  if (!cmdPowerModeLocked()) {
+  if (!cmdPowerModeSlot0()) {
     quarantine(static_cast<uint32_t>(Error::PowerModeFailed));
     failInit(Error::PowerModeFailed, kHciBase + 0x58);
     return report_;
   }
 
   report_.phase = Phase::Lun4SelfTest;
-  if (!cmdTurLocked(kKnownLun)) {
+  if (!cmdTurSlot0(kKnownLun)) {
     quarantine(static_cast<uint32_t>(Error::Lun4TurFailed));
     failInit(Error::Lun4TurFailed, kHciBase + 0x58);
     return report_;
   }
-  if (!cmdReadCapacityLocked(kKnownLun, report_.lun4) ||
+  if (!cmdReadCapacitySlot0(kKnownLun, report_.lun4) ||
       report_.lun4.blocks <= kKnownLba) {
     quarantine(static_cast<uint32_t>(Error::Lun4CapacityFailed));
     failInit(Error::Lun4CapacityFailed, kHciBase + 0x58);
     return report_;
   }
-  if (!cmdRead10ChunkLocked(kKnownLun, kKnownLba, 1, g_init_block)) {
+  if (!cmdRead10Chunk(0, kKnownLun, kKnownLba, 1, g_init_block)) {
     quarantine(static_cast<uint32_t>(Error::Lun4ReadFailed));
     failInit(Error::Lun4ReadFailed, kKnownLba);
     return report_;
@@ -1196,17 +1351,17 @@ InitReport Transport::initialize(const Platform &platform, const Budget &budget,
   }
 
   report_.phase = Phase::Lun0Capacity;
-  if (!cmdTurLocked(kUserLun)) {
+  if (!cmdTurSlot0(kUserLun)) {
     quarantine(static_cast<uint32_t>(Error::Lun0TurFailed));
     failInit(Error::Lun0TurFailed, kHciBase + 0x58);
     return report_;
   }
-  if (!cmdReadCapacityLocked(kUserLun, report_.lun0) || report_.lun0.blocks < 64) {
+  if (!cmdReadCapacitySlot0(kUserLun, report_.lun0) || report_.lun0.blocks < 64) {
     quarantine(static_cast<uint32_t>(Error::Lun0CapacityFailed));
     failInit(Error::Lun0CapacityFailed, kHciBase + 0x58);
     return report_;
   }
-  if (!scanLun0GptLocked()) {
+  if (!scanLun0GptSlot0()) {
     quarantine(static_cast<uint32_t>(report_.error));
     return report_;
   }
@@ -1241,32 +1396,38 @@ bool Transport::readBlocksWithSink(uint8_t lun, uint64_t lba, uint32_t block_cou
     return false;
   }
 
-  LockGuard guard(platform_);
-  if (!online()) {
+  const int slot_id = acquireSlot();
+  if (slot_id < 0) {
     __atomic_add_fetch(&read_errors_, 1ULL, __ATOMIC_RELAXED);
     return false;
   }
+  const unsigned s = static_cast<unsigned>(slot_id);
+  const SlotLayout &sl = slots_[s];
   __atomic_add_fetch(&read_calls_, 1ULL, __ATOMIC_RELAXED);
 
+  bool ok = true;
   uint32_t remaining = block_count;
   uint64_t cur_lba = lba;
   uint64_t byte_off = 0;
   while (remaining > 0) {
     const uint32_t chunk = remaining > kMaxChunkBlocks ? kMaxChunkBlocks : remaining;
-    if (!cmdRead10ChunkLocked(lun, cur_lba, chunk, nullptr)) {
+    if (!cmdRead10Chunk(s, lun, cur_lba, chunk, nullptr)) {
       __atomic_add_fetch(&read_errors_, 1ULL, __ATOMIC_RELAXED);
-      return false;
+      ok = false;
+      break;
     }
     const size_t chunk_bytes = static_cast<size_t>(chunk) * kBlockBytes;
-    if (!sink(sink_ctx, byte_off, dma_.cpu + kDataOffset, chunk_bytes)) {
+    if (!sink(sink_ctx, byte_off, dma_.cpu + sl.data_off, chunk_bytes)) {
       __atomic_add_fetch(&read_errors_, 1ULL, __ATOMIC_RELAXED);
-      return false;
+      ok = false;
+      break;
     }
     cur_lba += chunk;
     byte_off += chunk_bytes;
     remaining -= chunk;
   }
-  return true;
+  releaseSlot(s);
+  return ok;
 }
 
 bool Transport::readWindow512WithSink(uint64_t abs_offset_bytes, uint64_t window_bytes,
@@ -1310,7 +1471,100 @@ bool Transport::readWindow512WithSink(uint64_t abs_offset_bytes, uint64_t window
   return ok && slice.copied == total_bytes;
 }
 
-bool Transport::computeDataStoreBounds(uint64_t *out_min_lba, uint64_t *out_max_excl) const {
+bool Transport::findPartition(const char *name, uint8_t *scratch_block, uint32_t *out_lun,
+                              uint64_t *out_first_lba, uint64_t *out_blocks) {
+  if (!online() || !name || !name[0] || !scratch_block || !out_lun || !out_first_lba || !out_blocks) {
+    return false;
+  }
+  static constexpr uint8_t kScanLuns[2] = {kUserLun, kKnownLun};
+  uint8_t *blk = scratch_block;
+  for (uint8_t lun : kScanLuns) {
+    const LunInfo &info = (lun == kUserLun) ? report_.lun0 : report_.lun4;
+    if (!info.ready || info.blocks < 6) continue;
+    if (!readBlocksWithSink(lun, 1, 1, copyBlockSink, blk)) continue;
+    if (loadLe64(blk) != 0x5452415020494645ULL) continue;
+    const uint64_t entries_lba = loadLe64(blk + 72);
+    const uint32_t count = loadLe32(blk + 80);
+    const uint32_t esize = loadLe32(blk + 84);
+    if (esize < 128 || esize > kBlockBytes || (kBlockBytes % esize) != 0 ||
+        count == 0 || count > 512 || entries_lba < 2 || entries_lba >= info.blocks) {
+      continue;
+    }
+    const uint32_t per_block = static_cast<uint32_t>(kBlockBytes / esize);
+    const uint32_t entry_blocks = (count + per_block - 1U) / per_block;
+    if (entry_blocks > info.blocks - entries_lba) continue;
+    for (uint32_t b = 0; b < entry_blocks; ++b) {
+      if (!readBlocksWithSink(lun, entries_lba + b, 1, copyBlockSink, blk)) break;
+      for (uint32_t idx = 0; idx < per_block; ++idx) {
+        const uint32_t slot = b * per_block + idx;
+        if (slot >= count) break;
+        const uint8_t *e = blk + static_cast<size_t>(idx) * esize;
+        if (isZeroGuid(e)) continue;
+        const uint64_t first = loadLe64(e + 32);
+        const uint64_t last = loadLe64(e + 40);
+        if (!first || last < first || last >= info.blocks) continue;
+        char pname[40] = {};
+        decodeUtf16LeAscii(e + 56, 36, pname, sizeof(pname));
+        if (asciiEqual(pname, name)) {
+          *out_lun = lun;
+          *out_first_lba = first;
+          *out_blocks = last - first + 1ULL;
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool Transport::dmeGet(uint32_t attribute, uint32_t selector, uint32_t *out_value) {
+  if (!online() || !out_value) return false;
+  *out_value = 0xFFFFFFFFU;
+  LockGuard guard(platform_);
+  if (!online()) return false;
+
+  // Wait for HCS.UCRDY (bit 3).
+  bool ready = false;
+  for (unsigned i = 0; i < 10000; ++i) {
+    uint32_t hcs = 0;
+    if (!read32(kHciBase + 0x30, hcs)) return false;
+    if (hcs & (1U << 3)) {
+      ready = true;
+      break;
+    }
+  }
+  if (!ready) return false;
+
+  if (!writeHci32(0x20, kIsUccsBit) ||
+      !writeHci32(0x94, (attribute << 16) | (selector & 0xFFFFU)) ||
+      !writeHci32(0x98, 0U) ||
+      !writeHci32(0x9C, 0U) ||
+      !writeHci32(0x90, 0x01U)) {
+    return false;
+  }
+
+  for (unsigned i = 0; i < 100000; ++i) {
+    uint32_t is = 0;
+    if (!read32(kHciBase + 0x20, is)) return false;
+    if (is & kIsUccsBit) {
+      uint32_t arg2 = 0, arg3 = 0;
+      const bool rd_ok = read32(kHciBase + 0x98, arg2) && read32(kHciBase + 0x9C, arg3);
+      (void)writeHci32(0x20, kIsUccsBit);
+      if (!rd_ok) return false;
+      const uint32_t code = arg2 & 0xFFU;
+      if (code == 0U) {
+        *out_value = arg3;
+        return true;
+      }
+      *out_value = 0xFFFF0000U | code;
+      return false;
+    }
+  }
+  return false;
+}
+
+bool Transport::computeDataStoreBounds(uint64_t *out_min_lba, uint64_t *out_max_excl,
+                                       uint64_t tail_reserve_blocks) const {
   if (out_min_lba) *out_min_lba = 0;
   if (out_max_excl) *out_max_excl = 0;
   if (!online() || !report_.lun0.ready) return false;
@@ -1339,20 +1593,21 @@ bool Transport::computeDataStoreBounds(uint64_t *out_min_lba, uint64_t *out_max_
   }
   const uint64_t min_lba = g.userdata_first_lba + protected_blocks + kDataStoreGuardBlocks;
   const uint64_t ud_end_excl = g.userdata_last_lba + 1ULL;
-  if (ud_end_excl <= kDataStoreTailReserveBlocks) return false;
-  const uint64_t max_excl = ud_end_excl - kDataStoreTailReserveBlocks;
+  if (ud_end_excl <= tail_reserve_blocks) return false;
+  const uint64_t max_excl = ud_end_excl - tail_reserve_blocks;
   if (min_lba >= max_excl || max_excl > 0x100000000ULL) return false;
   if (out_min_lba) *out_min_lba = min_lba;
   if (out_max_excl) *out_max_excl = max_excl;
   return true;
 }
 
-bool Transport::armWriteWindow(uint64_t first_lba, uint64_t block_count) {
+bool Transport::armWriteWindow(uint64_t first_lba, uint64_t block_count,
+                               uint64_t tail_reserve_blocks) {
   if (!online() || block_count == 0) return false;
   LockGuard guard(platform_);
   if (!online() || write_window_.armed) return false;
   uint64_t min_lba = 0, max_excl = 0;
-  if (!computeDataStoreBounds(&min_lba, &max_excl)) return false;
+  if (!computeDataStoreBounds(&min_lba, &max_excl, tail_reserve_blocks)) return false;
   if (first_lba < min_lba || first_lba >= max_excl || block_count > max_excl - first_lba ||
       first_lba + block_count > 0x100000000ULL) {
     return false;
@@ -1363,12 +1618,7 @@ bool Transport::armWriteWindow(uint64_t first_lba, uint64_t block_count) {
 
 bool Transport::writeBlocks(uint8_t lun, uint64_t lba, uint32_t block_count,
                             const uint8_t *src, bool fua) {
-  if (!online() || !src || block_count == 0 || lun != kUserLun) {
-    __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
-    return false;
-  }
-  LockGuard guard(platform_);
-  if (!online() || !write_window_.armed) {
+  if (!online() || !src || block_count == 0 || lun != kUserLun || !write_window_.armed) {
     __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
     return false;
   }
@@ -1377,39 +1627,51 @@ bool Transport::writeBlocks(uint8_t lun, uint64_t lba, uint32_t block_count,
     __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
     return false;
   }
+
+  const int slot_id = acquireSlot();
+  if (slot_id < 0) {
+    __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
+    return false;
+  }
+  const unsigned s = static_cast<unsigned>(slot_id);
   __atomic_add_fetch(&write_calls_, 1ULL, __ATOMIC_RELAXED);
 
+  bool ok = true;
   uint32_t remaining = block_count;
   uint64_t cur_lba = lba;
   const uint8_t *cur_src = src;
   while (remaining > 0) {
     const uint32_t chunk = remaining > kMaxChunkBlocks ? kMaxChunkBlocks : remaining;
-    if (!cmdWrite10ChunkLocked(lun, cur_lba, chunk, cur_src, fua)) {
+    if (!cmdWrite10Chunk(s, lun, cur_lba, chunk, cur_src, fua)) {
       __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
-      return false;
+      ok = false;
+      break;
     }
     cur_lba += chunk;
     cur_src += static_cast<size_t>(chunk) * kBlockBytes;
     remaining -= chunk;
   }
-  return true;
+  releaseSlot(s);
+  return ok;
 }
 
 bool Transport::syncCache(uint8_t lun) {
-  if (!online() || lun != kUserLun) {
+  if (!online() || lun != kUserLun || !write_window_.armed) {
     __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
     return false;
   }
-  LockGuard guard(platform_);
-  if (!online() || !write_window_.armed) {
+  const int slot_id = acquireSlot();
+  if (slot_id < 0) {
     __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
     return false;
   }
-  if (!cmdSyncCache10Locked(lun)) {
+  const unsigned s = static_cast<unsigned>(slot_id);
+  const bool ok = cmdSyncCache10(s, lun);
+  if (!ok) {
     __atomic_add_fetch(&write_errors_, 1ULL, __ATOMIC_RELAXED);
-    return false;
   }
-  return true;
+  releaseSlot(s);
+  return ok;
 }
 
 Stats Transport::stats() const {
@@ -1423,7 +1685,11 @@ Stats Transport::stats() const {
   s.blocks_written = __atomic_load_n(&blocks_written_, __ATOMIC_RELAXED);
   s.write_errors = __atomic_load_n(&write_errors_, __ATOMIC_RELAXED);
   s.sync_commands = __atomic_load_n(&sync_commands_, __ATOMIC_RELAXED);
-  s.max_chunk_blocks = max_chunk_blocks_;
+  s.max_chunk_blocks = __atomic_load_n(&max_chunk_blocks_, __ATOMIC_RELAXED);
+  s.slot_count = slot_count_;
+  s.slots_peak = slots_peak_;
+  s.slot_waits = slot_waits_;
+  s.irq_mode = __atomic_load_n(&expected_ie_, __ATOMIC_ACQUIRE) != 0U;
   s.write_armed = write_window_.armed;
   s.quarantined = __atomic_load_n(&quarantined_, __ATOMIC_ACQUIRE) != 0;
   return s;

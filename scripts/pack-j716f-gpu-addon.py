@@ -171,6 +171,7 @@ def default_phase4b_kernel_args(
     smooth: bool = False,
     data_persist: int = 0,
     data_reset: bool = False,
+    owner_staged_apps: bool = True,
 ) -> list[str]:
     """Build standard TB-J716F Stage 7+ Phase 4b kernel boot arguments."""
     if data_persist not in (0, 1, 2):
@@ -192,10 +193,13 @@ def default_phase4b_kernel_args(
         "armcpu-edge=1",
         "cpufreq=4",
     ]
+    if owner_staged_apps:
+        args.append("owner-staged-apps=1")
     if data_persist == 0:
         args.extend(["data-reset=1", "data-fua=1"])
     else:
-        args.append(f"j716f-data-persist={data_persist}")
+        # Upstream ShengUfs-converged persistent Data boot-arg.
+        args.append(f"data-persist={data_persist}")
         if data_reset:
             args.append("data-reset=1")
 
@@ -262,6 +266,21 @@ def _replace_payload_timeout(board_text: str, new_timeout: int) -> tuple[str, in
         return board_text, old_timeout
     updated = pattern.sub(rf"\g<1>{new_timeout}\g<3>", board_text, count=1)
     return updated, old_timeout
+
+
+def _set_payload_adt_persistent_data(board_text: str, enabled: bool) -> str:
+    """Set or clear persistent_data = true under [payload.adt] so ADT omits ephemeral-storage."""
+    if not enabled:
+        return board_text
+    if re.search(r"(?m)^\s*persistent_data\s*=\s*true\s*$", board_text):
+        return board_text
+    pattern = re.compile(r"(?m)^(\s*packed_data_ramdisk\s*=\s*true\s*)$")
+    if pattern.search(board_text):
+        return pattern.sub(r"\1\npersistent_data = true", board_text, count=1)
+    hdr = re.compile(r"(?m)^(\[payload\.adt\]\s*)$")
+    if hdr.search(board_text):
+        return hdr.sub(r"\1\npersistent_data = true", board_text, count=1)
+    raise ValueError("Could not find [payload.adt] section in board.toml")
 
 
 def _strip_board_kernel_args(board_text: str, keys: tuple[str, ...]) -> tuple[str, list[str]]:
@@ -334,6 +353,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--data-reset",
         action="store_true",
         help="Include data-reset=1 when --data-persist is 1 or 2 (re-initializes persistent Data overlay)",
+    )
+    parser.add_argument(
+        "--no-owner-staged-apps",
+        action="store_true",
+        help="Omit owner-staged-apps=1 (/Applications read-only bindfs union of OS staged_system_apps)",
+    )
+    parser.add_argument(
+        "--persistent-adt",
+        action="store_true",
+        help="Set [payload.adt] persistent_data=true (omits ephemeral-storage; off by default because iPadOS 17 datamigrator stalls without SEP)",
     )
     parser.add_argument(
         "--extra-arg",
@@ -413,6 +442,7 @@ def main(argv: list[str] | None = None) -> int:
         smooth=args.smooth,
         data_persist=args.data_persist,
         data_reset=args.data_reset,
+        owner_staged_apps=not args.no_owner_staged_apps,
     )
 
     env = dict(os.environ)
@@ -471,11 +501,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.data_persist != 0:
             strip_keys = ("data-fua",) if args.data_reset else ("data-reset", "data-fua")
             updated_board, stripped_args = _strip_board_kernel_args(updated_board, strip_keys)
+        if args.persistent_adt:
+            updated_board = _set_payload_adt_persistent_data(updated_board, True)
         if updated_board != orig_board:
             extra_note = f" stripped={','.join(stripped_args)}" if stripped_args else ""
+            persist_note = " persistent_data=true" if args.persistent_adt else ""
             print(
                 f"BOARD_TOML_OVERRIDE size_mib={old_size}->{size_mib} "
-                f"timeout={old_timeout}->{args.menu_timeout}{extra_note}"
+                f"timeout={old_timeout}->{args.menu_timeout}{extra_note}{persist_note}"
             )
             board_toml.write_text(updated_board, encoding="utf-8")
 

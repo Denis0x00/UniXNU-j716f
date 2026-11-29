@@ -21,13 +21,31 @@ constexpr uint64_t kKnownLba = 155466;
 constexpr uint8_t kUserLun = 0;
 constexpr size_t kBlockBytes = 4096;
 constexpr size_t kLogicalBlockBytes = 512;
-constexpr size_t kDmaBytes = 139264;       // 8 KiB descriptors + 128 KiB data
+
+// Single-slot DMA geometry (kept bit-for-bit identical for slot 0 and 1-slot unit tests):
+//   [0 .. 4096)        UTRL (32 x 32-byte entries; slot s uses even entry 2*s at offset 64*s)
+//   [4096 .. 8192)     Slot 0 UCD (cmd @ +0, rsp @ +512, prdt @ +1024)
+//   [8192 .. 139264)   Slot 0 128 KiB data area
+constexpr size_t kDmaBytes = 139264;
 constexpr size_t kDataOffset = 8192;
 constexpr size_t kMaxDataBytes = 131072;   // 128 KiB = 32 x 4 KiB blocks
 constexpr uint32_t kMaxChunkBlocks = 32;
+
+// ShengUfs-aligned multi-slot DMA geometry (8 concurrent slots, even UTRD entries 0,2,...,14
+// so every UTRD sits in its own 64-byte cache line on non-coherent streams):
+//   [0 .. 139264)      Slot 0 (UTRL + slot 0 UCD + slot 0 data, identical to kDmaBytes)
+//   [139264 .. 153600) Slots 1..7 UCDs (7 x 2048 B = 14 KiB)
+//   [155648 .. 1073152) Slots 1..7 128 KiB data areas (4 KiB aligned, 7 x 128 KiB = 896 KiB)
+constexpr unsigned kMaxSlots = 8;
+constexpr size_t kExtraUcdOffset = kDmaBytes;
+constexpr size_t kExtraUcdStride = 2048;
+constexpr size_t kExtraDataOffset = 155648;  // 4 KiB aligned (>= 139264 + 7 * 2048 = 153600)
+constexpr size_t kMultiSlotDmaBytes = kExtraDataOffset + (kMaxSlots - 1) * kMaxDataBytes;
+
 constexpr unsigned kMaxRootWindows = 4;
 constexpr uint64_t kDataStoreGuardBlocks = 16384ULL;        // 64 MiB guard after SHNGROOT image/windows
-constexpr uint64_t kDataStoreTailReserveBlocks = 262144ULL; // 1 GiB reserve before userdata end
+constexpr uint64_t kDataStoreTailReserveBlocks = 262144ULL; // 1 GiB default reserve before userdata end
+constexpr uint32_t kUfsSpiNumber = 265U;                    // SM8250 ufshc@1d84000 GIC SPI 265 (0x109)
 
 enum class Phase : unsigned {
   Waiting = 0,
@@ -108,6 +126,11 @@ struct Platform {
   void (*log_fault)(void *, const char *stage, uint32_t is, uint32_t db,
                     uint32_t tdb, uint32_t rsr, uint32_t polls,
                     uint64_t elapsed_ticks) = nullptr;
+  // Optional ShengUfs-aligned multi-slot & completion-interrupt hooks (null => polled 1-slot).
+  uint32_t (*completion_gen)(void *, unsigned slot) = nullptr;
+  void (*wait_completion)(void *, unsigned slot, uint32_t seen_gen, uint64_t start_ticks) = nullptr;
+  void (*wait_slot_free)(void *, uint32_t *free_mask) = nullptr;
+  void (*wake_slot_free)(void *, uint32_t *free_mask) = nullptr;
 };
 
 struct LunInfo {
@@ -198,6 +221,10 @@ struct Stats {
   uint64_t write_errors = 0;
   uint64_t sync_commands = 0;
   uint32_t max_chunk_blocks = 0;
+  uint32_t slot_count = 1;
+  uint32_t slots_peak = 0;
+  uint64_t slot_waits = 0;
+  bool irq_mode = false;
   bool write_armed = false;
   bool quarantined = false;
 };
@@ -232,27 +259,47 @@ class Transport final {
   InitReport initialize(const Platform &platform, const Budget &budget,
                         const uint8_t (&lun4_reference)[kBlockBytes]);
 
+  // Opt-in GIC SPI 265 UTRCE completion interrupt mode after initialize().
+  // Safe to call only after caller attaches the SPI handler.
+  bool enableInterruptMode();
+  void disableInterruptMode();
+  uint32_t outstandingMask() const {
+    return __atomic_load_n(&outstanding_mask_, __ATOMIC_ACQUIRE);
+  }
+  unsigned slotCount() const { return slot_count_; }
+
   bool readBlocksWithSink(uint8_t lun, uint64_t lba, uint32_t block_count,
                           bool (*sink)(void *ctx, uint64_t byte_off,
                                        const uint8_t *src, size_t bytes),
                           void *sink_ctx);
 
   // Strictly read-only 512-byte logical window read mapped onto 4 KiB LUN 0 blocks.
-  // Handles arbitrary alignment and transfers larger than 128 KiB without extra bounce buffers.
   bool readWindow512WithSink(uint64_t abs_offset_bytes, uint64_t window_bytes,
                              uint64_t block512, uint64_t count512,
                              bool (*sink)(void *ctx, uint64_t dst_off,
                                           const uint8_t *src, size_t bytes),
                              void *sink_ctx, uint64_t *out_bytes = nullptr);
 
+  // Read-only GPT partition lookup by ASCII name across online LUNs (LUN 0 and LUN 4),
+  // matching upstream ShengUfs native_ufs_part_find(). Caller provides a 4 KiB scratch buffer
+  // so the kernel frame stays well below -Wframe-larger-than=4096.
+  bool findPartition(const char *name, uint8_t *scratch_block, uint32_t *out_lun,
+                     uint64_t *out_first_lba, uint64_t *out_blocks);
+
+  // Read-only UniPro DME_GET via UFSHCI UIC registers (0x90..0x9C),
+  // matching upstream ShengUfs native_ufs_dme_get().
+  bool dmeGet(uint32_t attribute, uint32_t selector, uint32_t *out_value);
+
   // Computes safe LUN 0 userdata LBA bounds [min_lba, max_excl) for an opt-in
   // persistent Data overlay strictly after SHNGROOT + 64 MiB guard and before
-  // the 1 GiB userdata tail reserve.
-  bool computeDataStoreBounds(uint64_t *out_min_lba, uint64_t *out_max_excl) const;
+  // tail_reserve_blocks (default 1 GiB, configurable via log-reserve=<MiB>).
+  bool computeDataStoreBounds(uint64_t *out_min_lba, uint64_t *out_max_excl,
+                              uint64_t tail_reserve_blocks = kDataStoreTailReserveBlocks) const;
 
   // One-shot immutable write-window arming. Until armed (and always if
   // quarantined), all WRITE(10) and SYNCHRONIZE CACHE(10) commands are refused.
-  bool armWriteWindow(uint64_t first_lba, uint64_t block_count);
+  bool armWriteWindow(uint64_t first_lba, uint64_t block_count,
+                      uint64_t tail_reserve_blocks = kDataStoreTailReserveBlocks);
   const WriteWindow &writeWindow() const { return write_window_; }
 
   // Guarded 4 KiB block writes and cache sync restricted to LUN 0 inside the
@@ -273,11 +320,30 @@ class Transport final {
   Stats stats() const;
 
  private:
+  struct SlotLayout {
+    unsigned index = 0;
+    uint32_t entry = 0;      // UTRL entry index (2 * index)
+    uint32_t bit = 1U;       // 1U << entry
+    size_t utrd_off = 0;     // 32 * entry (64 * index -> own cache line)
+    size_t ucd_off = 0;
+    size_t rsp_off = 0;
+    size_t prdt_off = 0;
+    size_t data_off = 0;
+  };
+
   unsigned busy_ = 0;
   unsigned initialized_ = 0;
   unsigned online_ = 0;
   unsigned quarantined_ = 0;
-  uint8_t next_tag_ = 0;
+  uint32_t expected_ie_ = 0;
+  unsigned slot_count_ = 1;
+  uint32_t slot_free_mask_ = 1U;
+  uint32_t outstanding_mask_ = 0;
+  uint32_t slots_in_use_ = 0;
+  uint32_t slots_peak_ = 0;
+  uint32_t slot_waiters_ = 0;
+  uint64_t slot_waits_ = 0;
+  SlotLayout slots_[kMaxSlots] = {};
 
   Platform platform_ = {};
   Budget budget_ = {};
@@ -306,6 +372,10 @@ class Transport final {
   bool writeHci32(uint32_t offset, uint32_t val);
   bool cacheOp(sm8250_ufs::CacheOp op, size_t off, size_t bytes);
 
+  void configureSlots(unsigned count);
+  int acquireSlot();
+  void releaseSlot(unsigned slot_idx);
+
   bool verifyRecord();
   bool verifyHardware();
   bool verifyDmaRange(const sm8250_ufs::DmaView &dma);
@@ -321,18 +391,19 @@ class Transport final {
     uint8_t scsi_status = 0;
     uint8_t sense_key = 0;
   };
-  bool allowUpiuLocked(const uint8_t upiu[32], uint32_t data_bytes, DataDir dir) const;
-  CmdOutcome submitLocked(const uint8_t upiu[32], uint32_t data_bytes, DataDir dir);
-  bool cmdNopLocked();
-  bool cmdPowerModeLocked();
-  bool cmdTurLocked(uint8_t lun);
-  bool cmdReadCapacityLocked(uint8_t lun, LunInfo &out);
-  bool cmdRead10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks, uint8_t *dst);
-  bool cmdWrite10ChunkLocked(uint8_t lun, uint64_t lba, uint32_t blocks,
-                             const uint8_t *src, bool fua);
-  bool cmdSyncCache10Locked(uint8_t lun);
-  bool scanLun0GptLocked();
-  void parseShngRootLocked();
+  bool allowUpiu(const uint8_t upiu[32], uint32_t data_bytes, DataDir dir) const;
+  CmdOutcome submitOnSlot(unsigned slot_idx, const uint8_t upiu[32],
+                          uint32_t data_bytes, DataDir dir);
+  bool cmdNopSlot0();
+  bool cmdPowerModeSlot0();
+  bool cmdTurSlot0(uint8_t lun);
+  bool cmdReadCapacitySlot0(uint8_t lun, LunInfo &out);
+  bool cmdRead10Chunk(unsigned slot_idx, uint8_t lun, uint64_t lba, uint32_t blocks, uint8_t *dst);
+  bool cmdWrite10Chunk(unsigned slot_idx, uint8_t lun, uint64_t lba, uint32_t blocks,
+                       const uint8_t *src, bool fua);
+  bool cmdSyncCache10(unsigned slot_idx, uint8_t lun);
+  bool scanLun0GptSlot0();
+  void parseShngRootSlot0();
 
   static bool observeReadThunk(void *ctx, uint64_t pa, uint32_t *out);
 };

@@ -12,6 +12,10 @@
 #include <IOKit/IOService.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
+extern "C" {
+#include <kern/ast.h>
+}
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
@@ -33,6 +37,9 @@
 #include "bootstrap-domain/J716fStorageDomain.h"
 
 extern "C" int get_preemption_level(void);
+extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *)
+    __attribute__((weak_import));
+extern "C" IOReturn armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void j716f_r41_base_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void j716f_r41_block_init(void) __asm__("__GLOBAL__sub_I_R41RootWindowDevice.cpp");
@@ -83,6 +90,10 @@ struct KernelContext {
   IOLock *io_lock = nullptr;
   size_t cache_line = 64;
   unsigned live = 0;
+  bool irq_enabled = false;
+  uint32_t spin_us = 200;
+  uint64_t spin_ticks = 0;
+  volatile uint32_t slot_gen[kMaxSlots] = {};
 };
 
 struct WindowPublishState {
@@ -222,10 +233,15 @@ bool read64(void *opaque, uint64_t pa, uint64_t *out) {
 
 bool write32(void *opaque, uint64_t pa, uint32_t val) {
   auto &c = *static_cast<KernelContext *>(opaque);
-  if (pa != R35_HCI_BASE + 0x20 && pa != R35_HCI_BASE + 0x50 &&
-      pa != R35_HCI_BASE + 0x54 && pa != R35_HCI_BASE + 0x58 &&
-      pa != R35_HCI_BASE + 0x60)
-    return false;
+  const bool allowed =
+      (pa == R35_HCI_BASE + 0x20 && (val == 1U || val == (1U << 10))) ||
+      (pa == R35_HCI_BASE + 0x24 && val <= 1U) ||
+      pa == R35_HCI_BASE + 0x50 || pa == R35_HCI_BASE + 0x54 ||
+      (pa == R35_HCI_BASE + 0x58 && val != 0U && (val & ~0x5555U) == 0U && (val & (val - 1U)) == 0U) ||
+      (pa == R35_HCI_BASE + 0x60 && val <= 1U) ||
+      (pa == R35_HCI_BASE + 0x90 && val == 0x01U) ||
+      pa == R35_HCI_BASE + 0x94 || pa == R35_HCI_BASE + 0x98 || pa == R35_HCI_BASE + 0x9C;
+  if (!allowed) return false;
   const uintptr_t va = locate(c, pa, 4, true);
   if (!va) return false;
   __asm__ volatile("dsb sy" ::: "memory");
@@ -279,38 +295,135 @@ bool cache(void *opaque, sm8250_ufs::CacheOp op, size_t off, size_t bytes) {
 bool allocateDma(void *opaque, sm8250_ufs::DmaView *out) {
   auto &c = *static_cast<KernelContext *>(opaque);
   if (!out || !contextLive(c) || c.dma_buf || !kernel_task) return false;
-  IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithOptions(
-      kernel_task,
-      static_cast<IOOptionBits>(kIODirectionInOut) |
-          static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
-          static_cast<IOOptionBits>(kIOMemoryMapperNone),
-      kDmaBytes, 4096);
-  if (!buf) return false;
-  if (buf->prepare(kIODirectionInOut) != kIOReturnSuccess) {
-    buf->release();
-    return false;
+  unsigned want_single = 0;
+  PE_parse_boot_argn("native-ufs-single-slot", &want_single, sizeof(want_single));
+  const size_t candidates[2] = {want_single ? kDmaBytes : kMultiSlotDmaBytes, kDmaBytes};
+  for (unsigned attempt = 0; attempt < 2; ++attempt) {
+    const size_t req_bytes = candidates[attempt];
+    if (attempt == 1 && req_bytes == candidates[0]) break;
+    IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithOptions(
+        kernel_task,
+        static_cast<IOOptionBits>(kIODirectionInOut) |
+            static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+            static_cast<IOOptionBits>(kIOMemoryMapperNone),
+        req_bytes, 4096);
+    if (!buf) continue;
+    if (buf->prepare(kIODirectionInOut) != kIOReturnSuccess) {
+      buf->release();
+      continue;
+    }
+    IOByteCount seg_len = 0;
+    const addr64_t pa = buf->getPhysicalSegment(0, &seg_len, kIOMemoryMapperNone);
+    uint8_t *cpu = static_cast<uint8_t *>(buf->getBytesNoCopy());
+    if (!pa || (pa & 4095U) || seg_len < req_bytes || buf->getLength() != req_bytes ||
+        !cpu || (reinterpret_cast<uintptr_t>(cpu) & 4095U)) {
+      buf->complete(kIODirectionInOut);
+      buf->release();
+      continue;
+    }
+    bzero(cpu, req_bytes);
+    c.dma_buf = buf;
+    c.dma = {cpu, static_cast<uint64_t>(pa), req_bytes};
+    if (!cache(&c, sm8250_ufs::CacheOp::CleanInvalidate, 0, req_bytes)) {
+      buf->complete(kIODirectionInOut);
+      buf->release();
+      c.dma_buf = nullptr;
+      c.dma = {};
+      continue;
+    }
+    *out = c.dma;
+    return true;
   }
-  IOByteCount seg_len = 0;
-  const addr64_t pa = buf->getPhysicalSegment(0, &seg_len, kIOMemoryMapperNone);
-  uint8_t *cpu = static_cast<uint8_t *>(buf->getBytesNoCopy());
-  if (!pa || (pa & 4095U) || seg_len < kDmaBytes || buf->getLength() != kDmaBytes ||
-      !cpu || (reinterpret_cast<uintptr_t>(cpu) & 4095U)) {
-    buf->complete(kIODirectionInOut);
-    buf->release();
-    return false;
+  return false;
+}
+
+extern "C" {
+volatile uint32_t native_ufs_slots = 1;
+volatile uint32_t native_ufs_irq_mode = 0;
+volatile uint64_t native_ufs_irqs = 0;
+volatile uint64_t native_ufs_irq_sleeps = 0;
+}
+
+uint32_t completionGen(void *opaque, unsigned slot) {
+  auto &c = *static_cast<KernelContext *>(opaque);
+  return slot < kMaxSlots ? __atomic_load_n(&c.slot_gen[slot], __ATOMIC_ACQUIRE) : 0U;
+}
+
+void waitCompletion(void *opaque, unsigned slot, uint32_t seen_gen, uint64_t start_ticks) {
+  auto &c = *static_cast<KernelContext *>(opaque);
+  if (slot >= kMaxSlots) return;
+  uint64_t now = 0;
+  __asm__ volatile("isb\n\tmrs %0, cntpct_el0" : "=r"(now) :: "memory");
+  const bool can_block = preemption_enabled();
+  const bool preempt_pending = can_block && (*ast_pending() & AST_PREEMPTION) != 0;
+  if (!c.irq_enabled || !can_block || (!preempt_pending && now >= start_ticks && (now - start_ticks) < c.spin_ticks)) {
+    __builtin_arm_wfe();
+    return;
   }
-  bzero(cpu, kDmaBytes);
-  c.dma_buf = buf;
-  c.dma = {cpu, static_cast<uint64_t>(pa), kDmaBytes};
-  if (!cache(&c, sm8250_ufs::CacheOp::CleanInvalidate, 0, kDmaBytes)) {
-    buf->complete(kIODirectionInOut);
-    buf->release();
-    c.dma_buf = nullptr;
-    c.dma = {};
-    return false;
+  assert_wait_timeout(reinterpret_cast<event_t>(const_cast<uint32_t *>(&c.slot_gen[slot])),
+                      THREAD_UNINT, 1000, NSEC_PER_USEC);
+  if (__atomic_load_n(&c.slot_gen[slot], __ATOMIC_ACQUIRE) != seen_gen) {
+    clear_wait(current_thread(), THREAD_AWAKENED);
+    return;
   }
-  *out = c.dma;
-  return true;
+  __atomic_fetch_add(&native_ufs_irq_sleeps, 1ULL, __ATOMIC_RELAXED);
+  thread_block(THREAD_CONTINUE_NULL);
+}
+
+void waitSlotFree(void *opaque, uint32_t *free_mask) {
+  auto &c = *static_cast<KernelContext *>(opaque);
+  if (c.io_lock) IOLockSleep(c.io_lock, free_mask, THREAD_UNINT);
+}
+
+void wakeSlotFree(void *opaque, uint32_t *free_mask) {
+  auto &c = *static_cast<KernelContext *>(opaque);
+  if (c.io_lock) IOLockWakeup(c.io_lock, free_mask, false);
+}
+
+void ufsSpiHandler(void *opaque) {
+  auto &c = *static_cast<KernelContext *>(opaque);
+  const uintptr_t hc = c.maps[MapHci].va;
+  if (!hc) return;
+  volatile uint32_t *is_reg = reinterpret_cast<volatile uint32_t *>(hc + 0x20U);
+  volatile uint32_t *db_reg = reinterpret_cast<volatile uint32_t *>(hc + 0x58U);
+  if (*is_reg & 1U) {
+    *is_reg = 1U;
+    __asm__ volatile("dsb sy" ::: "memory");
+  }
+  __atomic_fetch_add(&native_ufs_irqs, 1ULL, __ATOMIC_RELAXED);
+  uint32_t done = transport.outstandingMask() & ~(*db_reg);
+  while (done) {
+    const unsigned entry = static_cast<unsigned>(__builtin_ctz(done));
+    done &= done - 1U;
+    if ((entry & 1U) != 0U) continue;
+    const unsigned slot = entry >> 1;
+    if (slot >= kMaxSlots) continue;
+    __atomic_add_fetch(&c.slot_gen[slot], 1U, __ATOMIC_RELEASE);
+    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&c.slot_gen[slot])));
+  }
+}
+
+void maybeEnableUfsInterrupt(uint64_t timer_freq) {
+  uint32_t enable_irq = 1;
+  PE_parse_boot_argn("native-ufs-irq", &enable_irq, sizeof(enable_irq));
+  uint32_t spin_us = 200;
+  if (PE_parse_boot_argn("native-ufs-spin-us", &spin_us, sizeof(spin_us)) && spin_us <= 5000U) {
+    kctx.spin_us = spin_us;
+  }
+  kctx.spin_ticks = (timer_freq * static_cast<uint64_t>(kctx.spin_us)) / 1000000ULL;
+  if (!enable_irq || !&armcpu_spi_attach || !&armcpu_spi_mask) return;
+  constexpr uint32_t kGicIntId = kUfsSpiNumber + 32U;
+  if (armcpu_spi_attach(kGicIntId, false, ufsSpiHandler, &kctx, nullptr, nullptr) !=
+      kIOReturnSuccess) {
+    return;
+  }
+  if (!transport.enableInterruptMode()) return;
+  if (armcpu_spi_mask(kGicIntId, false) != kIOReturnSuccess) {
+    transport.disableInterruptMode();
+    return;
+  }
+  kctx.irq_enabled = true;
+  native_ufs_irq_mode = 1;
 }
 
 void lockIo(void *opaque) {
@@ -554,10 +667,15 @@ unsigned runPreRoot() {
   printf("[J716F r41] begin ro-apfs-root core-next smmu-writes=0 tz=unknown\n");
   const Platform plat{&kctx, readRamSlot, read32, read64, write32,
                       barrier, ticks, cache, allocateDma, lockIo, unlockIo,
-                      pausePoll, logFault};
+                      pausePoll, logFault, completionGen, waitCompletion,
+                      waitSlotFree, wakeSlotFree};
   const Budget budget{freq * 10, 1000000, 4};
   g_init_report = transport.initialize(plat, budget, j716f_first_block::reference);
   const InitReport &r = g_init_report;
+  native_ufs_slots = transport.slotCount();
+  if (transport.online()) {
+    maybeEnableUfsInterrupt(freq);
+  }
 
   g_pub = {};
   if (transport.online() && r.gpt.manifest.valid) {
@@ -810,8 +928,8 @@ constexpr uint32_t kBlockBytes = 4096;
 constexpr uint32_t kL2Shift = 10;
 constexpr uint32_t kL2Count = 1U << kL2Shift;
 constexpr uint32_t kL2Mask = kL2Count - 1U;
-constexpr uint32_t kMaxL1 = 4112;  // Covers up to 4,210,688 blocks (>16 GiB + overlay header/bitmap)
-constexpr uint32_t kDefaultMaxResidentPages = 262144;  // 1024 MiB default cap (within 3.5 GiB owned RAM)
+constexpr uint32_t kMaxL1 = 16400;  // Covers up to 16,793,600 blocks (>64 GiB + overlay header/bitmap)
+constexpr uint32_t kDefaultMaxResidentPages = 262144;  // 1024 MiB default cap (within 4.25 GiB owned RAM)
 constexpr uint32_t kMinResidentPages = 16384;          // 64 MiB floor
 constexpr uint32_t kMaxCapResidentPages = 393216;      // 1536 MiB ceiling
 
@@ -839,10 +957,24 @@ bool isAllZero(const uint8_t *p) {
 
 unsigned persistMode() {
   unsigned v = 0;
+  // Converged with upstream ShengUfs: accept standard data-persist=1/2 first,
+  // with legacy j716f-data-persist=1/2 retained as a backwards-compatible alias.
+  if (PE_parse_boot_argn("data-persist", &v, sizeof(v)) && (v == 1 || v == 2)) {
+    return v;
+  }
+  v = 0;
   if (PE_parse_boot_argn("j716f-data-persist", &v, sizeof(v)) && (v == 1 || v == 2)) {
     return v;
   }
   return 0;
+}
+
+uint64_t tailReserveBlocks() {
+  uint32_t mib = 1024U;
+  if (!PE_parse_boot_argn("log-reserve", &mib, sizeof(mib)) || mib > 16384U) {
+    mib = 1024U;
+  }
+  return static_cast<uint64_t>(mib) * 256ULL;  // 4 KiB blocks
 }
 
 bool ramStoreEnabled() {
@@ -894,7 +1026,8 @@ __attribute__((weak)) int native_ufs_store_open(uint64_t blocks, uint64_t *first
       return 0;
     }
     uint64_t min_lba = 0, max_excl = 0;
-    if (!tr.computeDataStoreBounds(&min_lba, &max_excl)) {
+    const uint64_t reserve = tailReserveBlocks();
+    if (!tr.computeDataStoreBounds(&min_lba, &max_excl, reserve)) {
       if (why) *why = "ufs-bounds-invalid";
       return 0;
     }
@@ -903,7 +1036,7 @@ __attribute__((weak)) int native_ufs_store_open(uint64_t blocks, uint64_t *first
       return 0;
     }
     const uint64_t first_lba = max_excl - blocks;
-    if (pm == 2 && !tr.armWriteWindow(first_lba, blocks)) {
+    if (pm == 2 && !tr.armWriteWindow(first_lba, blocks, reserve)) {
       if (why) *why = "ufs-write-window-refused";
       return 0;
     }
@@ -962,16 +1095,37 @@ __attribute__((weak)) int native_ufs_store_open(uint64_t blocks, uint64_t *first
   return 1;
 }
 
+// ShengUfs-aligned persistent store timing counters (mach_absolute_time ticks).
+volatile uint64_t native_ufs_store_rd_ops = 0;
+volatile uint64_t native_ufs_store_rd_ticks = 0;
+volatile uint64_t native_ufs_store_wr_ops = 0;
+volatile uint64_t native_ufs_store_wr_ticks = 0;
+volatile uint64_t native_ufs_store_sync_ops = 0;
+volatile uint64_t native_ufs_store_sync_ticks = 0;
+volatile uint64_t native_ufs_store_max_ticks = 0;
+
+static void recordStoreTiming(volatile uint64_t *ops, volatile uint64_t *ticks_acc, uint64_t t0) {
+  const uint64_t spent = mach_absolute_time() - t0;
+  __atomic_fetch_add(ops, 1ULL, __ATOMIC_RELAXED);
+  __atomic_fetch_add(ticks_acc, spent, __ATOMIC_RELAXED);
+  uint64_t seen = __atomic_load_n(&native_ufs_store_max_ticks, __ATOMIC_RELAXED);
+  while (spent > seen && !__atomic_compare_exchange_n(&native_ufs_store_max_ticks, &seen, spent,
+                                                      false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
 __attribute__((weak)) int native_ufs_store_read(uint64_t block, uint32_t count, void *dst) {
   using namespace j716f_ram_store;
   if (g_ufs_open) {
     if (!dst || !count || block >= g_ufs_blocks || count > g_ufs_blocks - block) {
       return 0;
     }
-    return j716f_r41_kernel::transport.readBlocksWithSink(
-               j716f_r41::kUserLun, g_ufs_first_lba + block, count, copyOutSink, dst)
-               ? 1
-               : 0;
+    const uint64_t t0 = mach_absolute_time();
+    const int ok = j716f_r41_kernel::transport.readBlocksWithSink(
+                       j716f_r41::kUserLun, g_ufs_first_lba + block, count, copyOutSink, dst)
+                       ? 1
+                       : 0;
+    recordStoreTiming(&native_ufs_store_rd_ops, &native_ufs_store_rd_ticks, t0);
+    return ok;
   }
   if (!dst || !count || !g_open || !g_lock || block > g_total_blocks ||
       count > g_total_blocks - block) {
@@ -1001,11 +1155,14 @@ __attribute__((weak)) int native_ufs_store_write(uint64_t block, uint32_t count,
     if (!g_ufs_rw || !src || !count || block >= g_ufs_blocks || count > g_ufs_blocks - block) {
       return 0;
     }
-    return j716f_r41_kernel::transport.writeBlocks(
-               j716f_r41::kUserLun, g_ufs_first_lba + block, count,
-               static_cast<const uint8_t *>(src), true)
-               ? 1
-               : 0;
+    const uint64_t t0 = mach_absolute_time();
+    const int ok = j716f_r41_kernel::transport.writeBlocks(
+                       j716f_r41::kUserLun, g_ufs_first_lba + block, count,
+                       static_cast<const uint8_t *>(src), true)
+                       ? 1
+                       : 0;
+    recordStoreTiming(&native_ufs_store_wr_ops, &native_ufs_store_wr_ticks, t0);
+    return ok;
   }
   if (!src || !count || !g_open || !g_lock || block > g_total_blocks ||
       count > g_total_blocks - block) {
@@ -1081,11 +1238,14 @@ __attribute__((weak)) int native_ufs_store_write_cached(uint64_t block, uint32_t
     if (!g_ufs_rw || !src || !count || block >= g_ufs_blocks || count > g_ufs_blocks - block) {
       return 0;
     }
-    return j716f_r41_kernel::transport.writeBlocks(
-               j716f_r41::kUserLun, g_ufs_first_lba + block, count,
-               static_cast<const uint8_t *>(src), false)
-               ? 1
-               : 0;
+    const uint64_t t0 = mach_absolute_time();
+    const int ok = j716f_r41_kernel::transport.writeBlocks(
+                       j716f_r41::kUserLun, g_ufs_first_lba + block, count,
+                       static_cast<const uint8_t *>(src), false)
+                       ? 1
+                       : 0;
+    recordStoreTiming(&native_ufs_store_wr_ops, &native_ufs_store_wr_ticks, t0);
+    return ok;
   }
   return native_ufs_store_write(block, count, src);
 }
@@ -1094,7 +1254,10 @@ __attribute__((weak)) int native_ufs_store_sync(void) {
   using namespace j716f_ram_store;
   if (g_ufs_open) {
     if (!g_ufs_rw) return 1;
-    return j716f_r41_kernel::transport.syncCache(j716f_r41::kUserLun) ? 1 : 0;
+    const uint64_t t0 = mach_absolute_time();
+    const int ok = j716f_r41_kernel::transport.syncCache(j716f_r41::kUserLun) ? 1 : 0;
+    recordStoreTiming(&native_ufs_store_sync_ops, &native_ufs_store_sync_ticks, t0);
+    return ok;
   }
   return g_open ? 1 : 0;
 }
@@ -1149,12 +1312,68 @@ int j716f_ufs_rtc_load(uint8_t out64[64]) {
   return rc;
 }
 
+// Upstream ShengUfs-converged partition/DME/telemetry C ABI.
+int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) {
+  if (!name || !lun || !first || !blocks) return 0;
+  if (!j716f_r41_kernel::transport.online()) return 0;
+  uint8_t *scratch = static_cast<uint8_t *>(IOMallocZero(j716f_r41::kBlockBytes));
+  if (!scratch) return 0;
+  const int ok = j716f_r41_kernel::transport.findPartition(name, scratch, lun, first, blocks) ? 1 : 0;
+  IOFree(scratch, j716f_r41::kBlockBytes);
+  return ok;
+}
+
+int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) {
+  if (!dst || blocks == 0u || lun > 5u) return 0;
+  if (!j716f_r41_kernel::transport.online()) return 0;
+  return j716f_r41_kernel::transport.readBlocksWithSink(
+             static_cast<uint8_t>(lun), lba, blocks, j716f_ram_store::copyOutSink, dst)
+             ? 1
+             : 0;
+}
+
+int native_ufs_dme_get(uint32_t attribute, uint32_t selector, uint32_t *value) {
+  if (!value) return 0;
+  return j716f_r41_kernel::transport.dmeGet(attribute, selector, value) ? 1 : 0;
+}
+
+void native_ufs_slot_stats(uint32_t *slots, uint32_t *peak, uint64_t *waits) {
+  const j716f_r41::Stats st = j716f_r41_kernel::transport.stats();
+  if (slots) *slots = st.slot_count;
+  if (peak) *peak = st.slots_peak;
+  if (waits) *waits = st.slot_waits;
+}
+
+void native_ufs_stats_text(char *out, size_t size) {
+  if (!out || !size) return;
+  const j716f_r41::Stats st = j716f_r41_kernel::transport.stats();
+  uint64_t max_ns = 0;
+  absolutetime_to_nanoseconds(__atomic_load_n(&native_ufs_store_max_ticks, __ATOMIC_RELAXED),
+                              &max_ns);
+  snprintf(out, size,
+           "UFS slots=%u/%u waits=%llu irq=%u(%llu/%llu) rd=%llu/%llub wr=%llu/%llub "
+           "sync=%llu err=%llu/%llu maxch=%u max=%lluus quar=%u",
+           st.slot_count, st.slots_peak,
+           static_cast<unsigned long long>(st.slot_waits),
+           st.irq_mode ? 1u : 0u,
+           static_cast<unsigned long long>(__atomic_load_n(&j716f_r41_kernel::native_ufs_irqs, __ATOMIC_RELAXED)),
+           static_cast<unsigned long long>(__atomic_load_n(&j716f_r41_kernel::native_ufs_irq_sleeps, __ATOMIC_RELAXED)),
+           static_cast<unsigned long long>(st.read_commands),
+           static_cast<unsigned long long>(st.blocks_read),
+           static_cast<unsigned long long>(st.write_commands),
+           static_cast<unsigned long long>(st.blocks_written),
+           static_cast<unsigned long long>(st.sync_commands),
+           static_cast<unsigned long long>(st.read_errors),
+           static_cast<unsigned long long>(st.write_errors),
+           st.max_chunk_blocks,
+           static_cast<unsigned long long>(max_ns / 1000ULL),
+           st.quarantined ? 1u : 0u);
+}
+
 int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst) {
   if (!dst || count4k == 0u || count4k > 64u) return -22;
   if (!j716f_r41_kernel::transport.online()) return -19;
-  const bool ok = j716f_r41_kernel::transport.readBlocksWithSink(
-      j716f_r41::kKnownLun, lba4k, count4k, j716f_ram_store::copyOutSink, dst);
-  return ok ? 0 : -5;
+  return native_ufs_part_read(j716f_r41::kKnownLun, lba4k, count4k, dst) ? 0 : -5;
 }
 
 int j716f_ufs_rtc_save(const uint8_t in64[64]) {

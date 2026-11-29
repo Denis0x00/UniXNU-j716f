@@ -99,6 +99,12 @@ extern volatile uint64_t native_data_persist_present __attribute__((weak_import)
 extern volatile uint64_t native_data_persist_writes __attribute__((weak_import));
 extern volatile uint64_t native_data_persist_syncs __attribute__((weak_import));
 extern volatile uint64_t native_data_persist_errors __attribute__((weak_import));
+extern void native_ufs_stats_text(char *out, size_t size) __attribute__((weak_import));
+extern volatile int native_staged_union_stage __attribute__((weak_import));
+extern volatile int native_staged_union_status __attribute__((weak_import));
+extern volatile int native_staged_apps_stage __attribute__((weak_import));
+extern volatile int native_staged_apps_files __attribute__((weak_import));
+extern volatile int native_ls_store_status __attribute__((weak_import));
 extern volatile uint64_t native_data_flushes __attribute__((weak_import));
 
 extern volatile uint32_t j716f_hid_events[8] __attribute__((weak_import));
@@ -695,6 +701,20 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                  static_cast<unsigned long long>(&native_data_persist_syncs ? native_data_persist_syncs : 0ULL),
                  static_cast<unsigned long long>(&native_data_flushes ? native_data_flushes : 0ULL),
                  static_cast<unsigned long long>(&native_data_persist_errors ? native_data_persist_errors : 0ULL));
+        s.reply.writeStr(buf);
+        if (&native_ufs_stats_text) {
+            char ufs_row[224] = {};
+            native_ufs_stats_text(ufs_row, sizeof(ufs_row));
+            snprintf(buf, sizeof(buf), "[usb] %s\r\n", ufs_row);
+            s.reply.writeStr(buf);
+        }
+        snprintf(buf, sizeof(buf),
+                 "[usb] APPS: union=%d/%d staged=%d/%d ls=%d\r\n",
+                 &native_staged_union_stage ? native_staged_union_stage : 0,
+                 &native_staged_union_status ? native_staged_union_status : -1,
+                 &native_staged_apps_stage ? native_staged_apps_stage : 0,
+                 &native_staged_apps_files ? native_staged_apps_files : 0,
+                 &native_ls_store_status ? native_ls_store_status : -1);
         s.reply.writeStr(buf);
         snprintf(buf, sizeof(buf),
                  "[usb] INPUT: touch_stage=%u strokes=%u hid_touch=%u hid_btn=%u btn_mask=0x%x btn_chg=%u\r\n",

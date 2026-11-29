@@ -157,6 +157,7 @@ jobs:
           test -f "$TREE/scripts/build-j716f-storage-active.py"
           test -f "$TREE/scripts/build-j716f-display-keystore.py"
           test -f "$TREE/scripts/build-j716f-ath11k-wifi.py"
+          test -f "$TREE/patches/xnu/j716f-staged-apps-union.patch"
 
           # Stage 6 minimal bring-up baseline (preserved; omit --os so active defconfig is not overridden by [package.defconfig])
           ./unixnu defconfig j716f_stage6_defconfig -D "$DEVICE"
