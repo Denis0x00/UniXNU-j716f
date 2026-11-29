@@ -114,9 +114,35 @@ static uint32_t build_afe_set_param_v2(uint8_t *dst, size_t cap, uint32_t token,
     return total;
 }
 
+/* Helper: AFE_SVC_CMD_SET_PARAM inline payload (16B svc_cmd + 12B param_data + param_bytes) */
+static uint32_t build_afe_svc_set_param(uint8_t *dst, size_t cap, uint32_t token,
+                                        uint32_t module_id, uint32_t param_id,
+                                        const uint8_t *param, uint16_t param_size) {
+    const uint32_t payload_size = 12u + (uint32_t)param_size;
+    const uint32_t total = Q6_APR_HDR_BYTES + 16u + payload_size;
+    if (!dst || cap < total) return 0u;
+    memset(dst, 0, total);
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_AFE, 0u, 0u, token, Q6_AFE_CMD_SVC_SET_PARAM);
+    uint8_t *p = dst + Q6_APR_HDR_BYTES;
+    /* struct afe_svc_cmd_set_param (inline: addr=0, handle=0) */
+    put32(p + 0, payload_size);
+    put32(p + 4, 0u);
+    put32(p + 8, 0u);
+    put32(p + 12, 0u);
+    /* struct afe_port_param_data_v2 */
+    p += 16u;
+    put32(p + 0, module_id);
+    put32(p + 4, param_id);
+    put16(p + 8, param_size);
+    put16(p + 10, 0u);
+    memcpy(p + 12u, param, param_size);
+    return total;
+}
+
 uint32_t j716f_q6afe_build_clock_set(uint8_t *dst, size_t cap, uint32_t token,
                                      uint16_t port_id, uint32_t clk_id, uint32_t freq_hz, uint32_t enable) {
-    /* struct afe_clk_set (20 bytes) */
+    (void)port_id;
+    /* struct afe_clk_set (20 bytes) sent via AFE_SVC_CMD_SET_PARAM (port=NULL in mainline q6afe.c) */
     uint8_t cset[20];
     put32(cset + 0, 1u); /* AFE_API_VERSION_CLOCK_SET */
     put32(cset + 4, clk_id);
@@ -124,9 +150,9 @@ uint32_t j716f_q6afe_build_clock_set(uint8_t *dst, size_t cap, uint32_t token,
     put16(cset + 12, Q6_AFE_CLK_ATTR_COUPLE_NO);
     put16(cset + 14, Q6_AFE_CLK_ROOT_DEFAULT);
     put32(cset + 16, enable ? 1u : 0u);
-    return build_afe_set_param_v2(dst, cap, token, port_id,
-                                  Q6_AFE_MODULE_CLOCK_SET, Q6_AFE_PARAM_CLOCK_SET,
-                                  cset, (uint16_t)sizeof(cset));
+    return build_afe_svc_set_param(dst, cap, token,
+                                   Q6_AFE_MODULE_CLOCK_SET, Q6_AFE_PARAM_CLOCK_SET,
+                                   cset, (uint16_t)sizeof(cset));
 }
 
 uint32_t j716f_q6afe_build_i2s_cfg(uint8_t *dst, size_t cap, uint32_t token,
@@ -222,7 +248,7 @@ uint32_t j716f_q6asm_build_open_write_v3(uint8_t *dst, size_t cap, uint32_t toke
     put32(p + 0, 0u); /* mode_flags: legacy stream session */
     put16(p + 4, 0u); /* sink_endpointype: ASM_END_POINT_DEVICE_MATRIX */
     put16(p + 6, bits);
-    put32(p + 8, 0x00010BE4u); /* ASM_STREAM_POSTPROC_TOPO_ID_DEFAULT */
+    put32(p + 8, 0x00010C68u); /* ASM_NULL_POPP_TOPOLOGY */
     put32(p + 12, Q6_ASM_MEDIA_FMT_PCM_V2);
     return total;
 }
@@ -230,11 +256,11 @@ uint32_t j716f_q6asm_build_open_write_v3(uint8_t *dst, size_t cap, uint32_t toke
 uint32_t j716f_q6asm_build_mem_map(uint8_t *dst, size_t cap, uint32_t token,
                                    uint8_t session_id, uint64_t phys_addr, uint32_t size_bytes) {
     /* avs_cmd_shared_mem_map_regions (8B) + avs_shared_map_region_payload (12B) = 20 bytes */
+    (void)session_id;
     const uint32_t total = Q6_APR_HDR_BYTES + 20u;
     if (!dst || cap < total) return 0u;
     memset(dst, 0, total);
-    const uint16_t port = (uint16_t)((uint16_t)session_id << 8);
-    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ASM, port, 0u,
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ASM, 0u, 0u,
                   token, Q6_ASM_CMD_SHARED_MEM_MAP_REGIONS);
     uint8_t *p = dst + Q6_APR_HDR_BYTES;
     put16(p + 0, Q6_ASM_SHMEM8_4K_POOL);
@@ -248,11 +274,11 @@ uint32_t j716f_q6asm_build_mem_map(uint8_t *dst, size_t cap, uint32_t token,
 
 uint32_t j716f_q6asm_build_mem_unmap(uint8_t *dst, size_t cap, uint32_t token,
                                      uint8_t session_id, uint32_t mem_map_handle) {
+    (void)session_id;
     const uint32_t total = Q6_APR_HDR_BYTES + 4u;
     if (!dst || cap < total) return 0u;
     memset(dst, 0, total);
-    const uint16_t port = (uint16_t)((uint16_t)session_id << 8);
-    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ASM, port, 0u,
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ASM, 0u, 0u,
                   token, Q6_ASM_CMD_SHARED_MEM_UNMAP);
     put32(dst + Q6_APR_HDR_BYTES, mem_map_handle);
     return total;

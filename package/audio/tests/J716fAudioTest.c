@@ -206,7 +206,7 @@ static void test_q6apr_codecs_and_tone(void) {
     assert(len == Q6_APR_HDR_BYTES + 16u + 12u + 20u);
     assert(j716f_apr_parse(pkt, len, &msg) == 0);
     assert(msg.dest_svc == Q6_APR_SVC_AFE && msg.dest_domain == Q6_APR_DOMAIN_ADSP);
-    assert(msg.opcode == Q6_AFE_CMD_SET_PARAM_V2 && msg.token == 0x101u);
+    assert(msg.opcode == Q6_AFE_CMD_SVC_SET_PARAM && msg.token == 0x101u);
 
     /* 2. Q6AFE I2S config */
     len = j716f_q6afe_build_i2s_cfg(pkt, sizeof(pkt), 0x102u, Q6_AFE_PORT_PRI_MI2S_RX,
@@ -305,6 +305,7 @@ static void test_scm_and_board_constants(void) {
     assert(qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P) == 0x00030002u);
     assert(qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP) == 0x00000000u);
     assert(J716F_ADSP_PIL_PHYS == 0x8A100000ULL && J716F_ADSP_PIL_SIZE == 0x01D00000ULL);
+    assert(J716F_AUDIO_ADSP_SMMU_SID == 0x1801u && (J716F_AUDIO_ADSP_SMMU_SID & J716F_AUDIO_ADSP_SMMU_SID_MASK) == 1u);
     assert(J716F_AUDIO_BCLK_HZ == 1536000u);
     assert(J716F_TCSR_MUTEX_SMEM_PHYS == 0x01F43000ULL);
 }

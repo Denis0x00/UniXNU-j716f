@@ -75,6 +75,8 @@ extern "C" {
 #define J716F_AUDIO_I2C_SE_PHYS        0x00990000ULL /* i2c@990000, SE4 */
 #define J716F_AUDIO_I2C_SE_SIZE        0x00004000u
 #define J716F_AUDIO_QUP0_SMMU_SID      0x05A3u       /* qcom,qupv3_0_geni_se@9c0000 */
+#define J716F_AUDIO_ADSP_SMMU_SID      0x1801u       /* q6asmdai / msm-audio-ion on apps_smmu */
+#define J716F_AUDIO_ADSP_SMMU_SID_MASK 0x000Fu       /* qcom,smmu-sid-mask = <0xf> -> stream idx 1 */
 #define J716F_AUDIO_APPS_SMMU_PHYS     0x15000000ULL
 #define J716F_AUDIO_APPS_SMMU_SIZE     0x00100000u
 

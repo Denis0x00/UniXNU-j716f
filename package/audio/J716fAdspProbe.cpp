@@ -169,7 +169,8 @@ struct AudioState {
     bool glinkRunning = false;
     bool pollThreadStarted = false;
 
-    /* APR response inbox (protected by aprLock) */
+    /* APR response inbox (protected by aprLock; glink TX/RX protected by glinkLock) */
+    IOLock *glinkLock = nullptr;
     IOLock *aprLock = nullptr;
     struct AprInbox {
         bool valid;
@@ -205,11 +206,15 @@ struct AudioState {
     uint32_t ampsFound = 0;
 
     /* Tone playback telemetry */
+    bool adspSmmuReady = false;
+    int adspSmmuSlot = -1;
+    int adspSmmuBank = -1;
     int32_t toneStage = 0;
     int32_t toneErr = 0;
     uint16_t lastCoppId = 0;
     uint32_t lastMemHandle = 0;
     uint32_t toneBufsSent = 0;
+    uint64_t lastDspAddr = 0;
 };
 
 AudioState g;
@@ -538,6 +543,7 @@ void serviceSmp2p() {
 }
 
 void serviceGlink() {
+    if (g.glinkLock) IOLockLock(g.glinkLock);
     if (!g.glink.rx.data) {
         uint32_t rxSize = 0u;
         volatile uint8_t *rxFifo = findSmemItem(J716F_SMEM_ITEM_GLINK_RX, &rxSize);
@@ -546,6 +552,7 @@ void serviceGlink() {
         }
     }
     (void)qcom_glink_poll(&g.glink);
+    if (g.glinkLock) IOLockUnlock(g.glinkLock);
 }
 
 void glinkBackgroundLoop(void *, wait_result_t) {
@@ -888,7 +895,9 @@ int aprSendAndWait(const uint8_t *pkt, uint32_t len, uint32_t token,
     int rc = QcomGlinkAgain;
     const uint32_t tSend = nowMs();
     while (nowMs() - tSend < timeoutMs) {
+        if (g.glinkLock) IOLockLock(g.glinkLock);
         rc = qcom_glink_send(&g.glink, g.aprCh, pkt, len);
+        if (g.glinkLock) IOLockUnlock(g.glinkLock);
         if (rc != QcomGlinkAgain) break;
         if (!g.pollThreadStarted) {
             drainIpccPolled();
@@ -1118,9 +1127,9 @@ int initAudioI2cLocked() {
     wr32(g.i2cSe, kGeniClkCfg, (2u << 4) | 1u);
     wr32(g.i2cSe, kGeniSclCounters, (5u << 20) | (11u << 10) | 22u);
     wr32(g.i2cSe, kGeniTxPack0, 0x7F8FEu);
-    wr32(g.i2cSe, kGeniTxPack1, 0xFFFEu);
+    wr32(g.i2cSe, kGeniTxPack1, 0xFFEFEu);
     wr32(g.i2cSe, kGeniRxPack0, 0x7F8FEu);
-    wr32(g.i2cSe, kGeniRxPack1, 0xFFFEu);
+    wr32(g.i2cSe, kGeniRxPack1, 0xFFEFEu);
     wr32(g.i2cSe, kGeniByteGran, 0u);
 
     g.i2cUseDma = (g.i2cIfDis & 1u) != 0u;
@@ -1363,6 +1372,26 @@ bool configPriMi2sPins() {
     return true;
 }
 
+/* ---- Configure apps_smmu pass-through for ADSP audio DMA SID 0x1801 ---- */
+int setupAdspSmmuLocked(uint64_t phys, uint32_t bytes) {
+    if (g.adspSmmuReady) return 0;
+    if (!mapWindow(g.smmuW, J716F_AUDIO_APPS_SMMU_PHYS, J716F_AUDIO_APPS_SMMU_SIZE)) return -12;
+    struct smmu_io sio = {const_cast<uint8_t *>(g.smmuW.va), smmuRdCb, smmuWrCb};
+    struct smmu_plan plan = smmu_plan_bypass(&sio, J716F_AUDIO_ADSP_SMMU_SID, phys, bytes);
+    g.adspSmmuSlot = static_cast<int>(plan.slot);
+    g.adspSmmuBank = static_cast<int>(plan.bank);
+    if (plan.error) {
+        IOLog("[J716F audio] adsp smmu plan failed: %s\n", plan.error);
+        return -101;
+    }
+    if (const char *err = smmu_configure_bypass(&sio, &plan, J716F_AUDIO_ADSP_SMMU_SID)) {
+        IOLog("[J716F audio] adsp smmu cfg failed: %s\n", err);
+        return -102;
+    }
+    g.adspSmmuReady = true;
+    return 0;
+}
+
 /* ---- Play a safe 1.5s stereo sine tone (440 Hz L / 554 Hz R) through PRI_MI2S + 4x CS35L41 ---- */
 int playTestToneLocked() {
     g.toneStage = 1;
@@ -1396,11 +1425,23 @@ int playTestToneLocked() {
     addr64_t segLen = 0;
     const uint64_t pcmPa = pcmBuf->getPhysicalSegment(0, &segLen);
     uint8_t *pcmVa = static_cast<uint8_t *>(pcmBuf->getBytesNoCopy());
-    if (!pcmPa || !pcmVa || segLen < kTotalDmaBytes) {
+    if (!pcmPa || !pcmVa || segLen < kTotalDmaBytes || (pcmPa + kTotalDmaBytes) > 0x100000000ULL) {
         pcmBuf->release();
         g.toneErr = -14;
         return -14;
     }
+
+    /* Configure apps_smmu pass-through for ADSP audio stream SID 0x1801; Q6ASM expects
+     * stream index (SID & 0xF = 1) in upper 32 bits (matching SM8250 msm-audio-ion / q6asm-dai). */
+    rc = setupAdspSmmuLocked(pcmPa, kTotalDmaBytes);
+    if (rc != 0) {
+        pcmBuf->release();
+        g.toneErr = rc;
+        return rc;
+    }
+    const uint64_t sidIdx = static_cast<uint64_t>(J716F_AUDIO_ADSP_SMMU_SID & J716F_AUDIO_ADSP_SMMU_SID_MASK);
+    const uint64_t dspAddr = pcmPa | (sidIdx << 32);
+    g.lastDspAddr = dspAddr;
 
     uint8_t pkt[128], rspBuf[256];
     J716fAprMsg rsp = {};
@@ -1474,7 +1515,7 @@ int playTestToneLocked() {
 
     g.toneStage = 10;
     tok = ++g.aprTokenSeq;
-    plen = j716f_q6asm_build_mem_map(pkt, sizeof(pkt), tok, 1u, pcmPa, kTotalDmaBytes);
+    plen = j716f_q6asm_build_mem_map(pkt, sizeof(pkt), tok, 1u, dspAddr, kTotalDmaBytes);
     rc = aprSendAndWait(pkt, plen, tok, Q6_ASM_CMDRSP_SHARED_MEM_MAP, &rsp, rspBuf, 1000u);
     if (rc != 0) goto cleanup;
     {
@@ -1528,8 +1569,16 @@ int playTestToneLocked() {
             cacheRange(pcmVa + off, kPeriodBytes, 0);
             tok = ++g.aprTokenSeq;
             plen = j716f_q6asm_build_write_v2(pkt, sizeof(pkt), tok, 1u, 1u,
-                                              pcmPa + off, memHandle, kPeriodBytes, p + 1u);
-            int wrc = qcom_glink_send(&g.glink, g.aprCh, pkt, plen);
+                                              dspAddr + off, memHandle, kPeriodBytes, p + 1u);
+            int wrc = QcomGlinkAgain;
+            const uint32_t sendT0 = nowMs();
+            while (nowMs() - sendT0 < 500u) {
+                if (g.glinkLock) IOLockLock(g.glinkLock);
+                wrc = qcom_glink_send(&g.glink, g.aprCh, pkt, plen);
+                if (g.glinkLock) IOLockUnlock(g.glinkLock);
+                if (wrc != QcomGlinkAgain) break;
+                IOSleep(2);
+            }
             if (wrc != QcomGlinkOk) { rc = wrc; break; }
             ++g.glinkTx;
             ++g.toneBufsSent;
@@ -1543,6 +1592,9 @@ int playTestToneLocked() {
     g.toneStage = 15;
 
 cleanup:
+    if (rc != 0) {
+        IOLog("[J716F audio] tone failed at stg=%d rc=%d\n", g.toneStage, rc);
+    }
     if (ampsPowered) {
         J716fCsStep dnSteps[CS35L41_MAX_STEPS];
         const unsigned dnN = j716f_cs35l41_power_down_program(dnSteps);
@@ -1604,6 +1656,7 @@ void audioBootThread(void *arg, wait_result_t) {
 
 void ensureLocks() {
     if (!g.opLock) g.opLock = IOLockAlloc();
+    if (!g.glinkLock) g.glinkLock = IOLockAlloc();
     if (!g.aprLock) g.aprLock = IOLockAlloc();
 }
 
@@ -1651,11 +1704,12 @@ void j716f_adsp_snapshot(char *out, size_t cap) {
                          a.devid, a.revid & 0xFFu, a.irq1, a.lastRc);
         if (n > 0) pos += n;
     }
-    if (g.toneStage && static_cast<size_t>(pos) + 96u < cap) {
+    if (g.toneStage && static_cast<size_t>(pos) + 128u < cap) {
         pos += snprintf(out + pos, cap - static_cast<size_t>(pos),
-                        "[usb] TONE: stg=%d err=%d copp=%u mem=0x%x sent=%u done=%u\r\n",
-                        g.toneStage, g.toneErr, g.lastCoppId, g.lastMemHandle,
-                        g.toneBufsSent, g.writeDoneCount);
+                        "[usb] TONE: stg=%d err=%d smmu=(%d/%d) dsp=0x%llx copp=%u mem=0x%x sent=%u done=%u\r\n",
+                        g.toneStage, g.toneErr, g.adspSmmuSlot, g.adspSmmuBank,
+                        static_cast<unsigned long long>(g.lastDspAddr),
+                        g.lastCoppId, g.lastMemHandle, g.toneBufsSent, g.writeDoneCount);
     }
     if (g.crashText[0] && static_cast<size_t>(pos) + 96u < cap) {
         snprintf(out + pos, cap - static_cast<size_t>(pos), "[usb] ADSP_CRASH: %s\r\n", g.crashText);

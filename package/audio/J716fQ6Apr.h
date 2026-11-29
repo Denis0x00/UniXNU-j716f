@@ -45,6 +45,7 @@ extern "C" {
 #define Q6_AFE_CMD_DEVICE_START            0x000100E5u
 #define Q6_AFE_CMD_DEVICE_STOP             0x000100E6u
 #define Q6_AFE_CMD_SET_PARAM_V2            0x000100EFu
+#define Q6_AFE_CMD_SVC_SET_PARAM           0x000100F3u
 #define Q6_AFE_MODULE_AUDIO_DEV_IF         0x0001020Cu
 #define Q6_AFE_PARAM_I2S_CONFIG            0x0001020Du
 #define Q6_AFE_MODULE_CLOCK_SET            0x0001028Fu

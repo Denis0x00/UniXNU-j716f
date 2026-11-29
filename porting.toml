@@ -598,15 +598,16 @@ procedure = [
 findings = [
   "Extracted full TB-J716F audio topology from stock DTB0+DTBO1, NON-HLOS.bin FAT16, and vendor mixer_paths_mtp.xml: 4x CS35L41 (SPK1..SPK4 @ 0x40..0x43 on i2c@990000) play 2-channel 48 kHz I2S over Primary MI2S (PRI_MI2S_RX 0x1000, SD1, GPIO 138..141) via QDSP6 APR v2 (apr_audio_svc), while stock signed split firmware (/image/adsp.mdt + .b00..b18) lives directly on UFS LUN 4 modem_a.",
   "Implemented Stage D1/D2 audio stack under package/audio/: zero-allocation read-only GPT+FAT16 LUN 4 firmware reader (J716fFat16.c), reused Qualcomm SMEM/SMP2P/GLINK/QMP/MDT IPC modules, 4x CS35L41 direct ASP-to-DAC register state machine (J716fCs35l41.c, bypassing Halo DSP .wmfw), QDSP6 APR v2 Q6AFE/Q6ADM/Q6ASM encoder/decoder + fixed-point stereo sine tone generator (J716fQ6Apr.c), IOKit bring-up driver (J716fAdspProbe.cpp), read-only j716f_ufs_read_lun4() export in R41Entry.cpp, and COM9 USB Debug commands.",
+  "Hardware-verified Stage D1/D2 audio end-to-end on live TB-J716F over COM9 (audio.amp -> adsp.boot -> audio.tone -> adsp, repeatable back-to-back with zero crash): GENI QUP0 SE4 FIFO I2C identified all 4 Cirrus Logic CS35L41 Rev B2 amplifiers (0x40..0x43, dev=0x00035a40 rev=0xb2 rc=0); UFS LUN 4 modem_a FAT16 loaded all 20 split ADSP pieces (15,160 KiB) and TZ PAS 1 booted ADSP in 102 ms (scm=(0,0x0), smp2p=6, qmp=MAIL, ipcc_irq=197, GLINK apr_audio_svc up); apps_smmu SID 0x1801 pass-through (slot 5 / bank 73) with 36-bit Q6ASM address (pa | 1<<32), AFE_SVC_CMD_SET_PARAM PRI_MI2S_IBIT 1.536 MHz, I2S SD1 stereo, Q6ADM NULL_COPP, and Q6ASM NULL_POPP drove all 4 CS35L41 amplifiers into PUP_DONE|PLL_LOCK (irq=0x01400000) and streamed 18/18 + 18/18 back-to-back PCM test-tone periods cleanly (rx=64 tx=64 wd=36, stg=15 err=0).",
 ]
 completion = [
   "ADSP boots reliably on hardware, 4x CS35L41 produce clean stereo output over PRI_MI2S_RX, and CoreAudio AudioServerPlugIn serves iPadOS 17 audio alongside BTAudioHALPlugin.",
 ]
 limits = [
-  "Stage D1/D2 ADSP PIL boot, 4x CS35L41 direct-ASP playback, and Q6AFE/ADM/ASM test tone are implemented and host-tested; live hardware verification and Stage D3 CoreAudio IOUserClient + J716fAudio.driver HAL plug-in remain next.",
+  "Stage D1/D2 ADSP PIL boot, 4x CS35L41 direct-ASP playback, and Q6AFE/ADM/ASM PRI_MI2S_RX test-tone playback are hardware-verified on TB-J716F; Stage D3 CoreAudio IOUserClient (J716fAudioService) + J716fAudio.driver HAL plug-in remain next.",
 ]
 next_action = [
-  "Verify adsp.survey, audio.amp, adsp.boot, and audio.tone live over COM9 on TB-J716F, then add Stage D3 J716fAudioService IOUserClient + macOS-built J716fAudio.driver HAL plug-in.",
+  "Implement Stage D3 J716fAudioService IOUserClient + continuous Q6ASM playback worker + macOS-built J716fAudio.driver HAL plug-in + XNU HAL union mount preserving BTAudioHALPlugin.",
 ]
 [[area.evidence]]
 kind = "source"
