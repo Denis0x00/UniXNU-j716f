@@ -44,6 +44,7 @@ extern "C" void j716f_gpu_probe(void);
 extern "C" void j716f_backlight_probe(void);
 extern "C" void j716f_dpu_probe(void);
 extern "C" void j716f_wcn_probe(void);
+extern "C" void j716f_audio_probe(void) __attribute__((weak_import));
 
 namespace {
 IOService *g_pending_display = nullptr;
@@ -335,6 +336,7 @@ void native_legacy_display_late_probe(void) {
   j716f_backlight_probe();
   j716f_dpu_probe();
   j716f_wcn_probe();
+  if (&j716f_audio_probe) j716f_audio_probe();
 
   IOService *display = g_pending_display;
   if (!display) return;

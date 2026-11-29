@@ -44,6 +44,11 @@ extern int j716f_wifi_stack_start(void) __attribute__((weak_import));
 extern int j716f_wifi_stack_scan_now(void) __attribute__((weak_import));
 extern void j716f_wifi_stack_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_wifi_net_diag_full(char *out, size_t cap) __attribute__((weak_import));
+extern void j716f_adsp_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern int j716f_adsp_survey_now(void) __attribute__((weak_import));
+extern int j716f_adsp_boot_now(void) __attribute__((weak_import));
+extern int j716f_audio_amp_probe_now(void) __attribute__((weak_import));
+extern int j716f_audio_play_tone_now(void) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
 
 extern volatile uint32_t armcpu_smp_running __attribute__((weak_import));
@@ -781,6 +786,58 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             }
         } else {
             s.reply.writeStr("[usb] BACKLIGHT: unavailable\r\n");
+        }
+    } else if (strEq(raw, "adsp") || strEq(raw, "audio")) {
+        if (&j716f_adsp_snapshot) {
+            static char abuf[2048];
+            j716f_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr(abuf);
+        } else {
+            s.reply.writeStr("[usb] ADSP: unavailable\r\n");
+        }
+    } else if (strEq(raw, "adsp.survey")) {
+        if (&j716f_adsp_survey_now && &j716f_adsp_snapshot) {
+            const int rc = j716f_adsp_survey_now();
+            snprintf(buf, sizeof(buf), "[usb] ADSP.SURVEY: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char abuf[2048];
+            j716f_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr(abuf);
+        } else {
+            s.reply.writeStr("[usb] ADSP.SURVEY: unavailable\r\n");
+        }
+    } else if (strEq(raw, "adsp.boot")) {
+        if (&j716f_adsp_boot_now && &j716f_adsp_snapshot) {
+            const int rc = j716f_adsp_boot_now();
+            snprintf(buf, sizeof(buf), "[usb] ADSP.BOOT: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char abuf[2048];
+            j716f_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr(abuf);
+        } else {
+            s.reply.writeStr("[usb] ADSP.BOOT: unavailable\r\n");
+        }
+    } else if (strEq(raw, "audio.amp")) {
+        if (&j716f_audio_amp_probe_now && &j716f_adsp_snapshot) {
+            const int rc = j716f_audio_amp_probe_now();
+            snprintf(buf, sizeof(buf), "[usb] AUDIO.AMP: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char abuf[2048];
+            j716f_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr(abuf);
+        } else {
+            s.reply.writeStr("[usb] AUDIO.AMP: unavailable\r\n");
+        }
+    } else if (strEq(raw, "audio.tone")) {
+        if (&j716f_audio_play_tone_now && &j716f_adsp_snapshot) {
+            const int rc = j716f_audio_play_tone_now();
+            snprintf(buf, sizeof(buf), "[usb] AUDIO.TONE: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char abuf[2048];
+            j716f_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr(abuf);
+        } else {
+            s.reply.writeStr("[usb] AUDIO.TONE: unavailable\r\n");
         }
     } else if (strEq(raw, "wcn") || strEq(raw, "wcn.status")) {
         if (&j716f_wcn_snapshot) {

@@ -575,35 +575,47 @@ result = "Hardware-verified QCA6390 v2.0 BT HCI (soc_id=0x400a0200) and PCIe0 Ge
 
 [[area]]
 id = "audio"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["configs/j716f_defconfig"]
+paths = [
+  "configs/j716f_defconfig",
+  "package/audio/**",
+  "package/storage/r41/R41Entry.cpp",
+  "package/display/J716fLegacyDisplayProbe.cpp",
+  "package/usb/J716fUsbDebugCdc.cpp",
+  "scripts/build-j716f-display-keystore.py",
+]
 inputs = [
-  "TB-J716F quad-speaker / WCD/WSA audio subsystem.",
+  "SM8250 ADSP/LPASS (PIL 0x8A100000+29 MiB, PAS 1, SMEM 0x80900000, TCSR mutex 3 0x01F43000, IPCC 0x00408000 SPI 229, AOSS QMP 0x0C300000, RSC DRV2 Active TCS 1 lcx.lvl/lmx.lvl), UFS LUN 4 modem_a FAT16 (/image/adsp.mdt+.b00..b18), QUPv3 Wrap0 SE4 I2C (0x00990000, GPIO 8/9, SMMU SID 0x05A3), 4x Cirrus Logic CS35L41 (0x40..0x43, VA=ldoa16 3025 mV, shared reset GPIO 131, boost 1.0 uH / 15 uF / 3.5 A), and Primary MI2S (PRI_MI2S_RX 0x1000, SD1, GPIO 138..141).",
 ]
 configuration = [
-  "Audio drivers are disabled during kernel and storage bring-up.",
+  "Strictly opt-in during bring-up: j716f-adsp=1 surveys SMEM/SMP2P/QMP/RSC/LUN4/CS35L41 read-only; j716f-adsp=2 boots ADSP from UFS LUN 4 modem_a via TZ PAS 1 and opens GLINK apr_audio_svc; j716f-audio=1 initializes 4x CS35L41; j716f-audio=2 plays a safe 1.5 s 440/554 Hz stereo test tone.",
+  "Interactive COM9 USB Debug commands adsp, adsp.survey, adsp.boot, audio.amp, and audio.tone allow live on-device bring-up without rebooting.",
 ]
 procedure = [
-  "Defer audio bring-up until Stage 7 userland is stable.",
+  "Run host ASan/UBSan Test 20 (package/audio/tests/J716fAudioTest.c) and verify clean arm64 kernel archive build before live COM9 hardware trials (adsp.survey -> audio.amp -> adsp.boot -> audio.tone).",
 ]
 findings = [
-  "Not yet investigated.",
-  "Default configs/j716f_defconfig was promoted to Stage 7+ desktop while audio subsystems remain disabled until ADSP/Audio HAL bring-up.",
+  "Extracted full TB-J716F audio topology from stock DTB0+DTBO1, NON-HLOS.bin FAT16, and vendor mixer_paths_mtp.xml: 4x CS35L41 (SPK1..SPK4 @ 0x40..0x43 on i2c@990000) play 2-channel 48 kHz I2S over Primary MI2S (PRI_MI2S_RX 0x1000, SD1, GPIO 138..141) via QDSP6 APR v2 (apr_audio_svc), while stock signed split firmware (/image/adsp.mdt + .b00..b18) lives directly on UFS LUN 4 modem_a.",
+  "Implemented Stage D1/D2 audio stack under package/audio/: zero-allocation read-only GPT+FAT16 LUN 4 firmware reader (J716fFat16.c), reused Qualcomm SMEM/SMP2P/GLINK/QMP/MDT IPC modules, 4x CS35L41 direct ASP-to-DAC register state machine (J716fCs35l41.c, bypassing Halo DSP .wmfw), QDSP6 APR v2 Q6AFE/Q6ADM/Q6ASM encoder/decoder + fixed-point stereo sine tone generator (J716fQ6Apr.c), IOKit bring-up driver (J716fAdspProbe.cpp), read-only j716f_ufs_read_lun4() export in R41Entry.cpp, and COM9 USB Debug commands.",
 ]
 completion = [
-  "Audio playback works in iPadOS userland.",
+  "ADSP boots reliably on hardware, 4x CS35L41 produce clean stereo output over PRI_MI2S_RX, and CoreAudio AudioServerPlugIn serves iPadOS 17 audio alongside BTAudioHALPlugin.",
 ]
 limits = [
-  "No audio driver is implemented.",
+  "Stage D1/D2 ADSP PIL boot, 4x CS35L41 direct-ASP playback, and Q6AFE/ADM/ASM test tone are implemented and host-tested; live hardware verification and Stage D3 CoreAudio IOUserClient + J716fAudio.driver HAL plug-in remain next.",
 ]
 next_action = [
-  "Investigate SM8250 audio topology after Stage 7.",
+  "Verify adsp.survey, audio.amp, adsp.boot, and audio.tone live over COM9 on TB-J716F, then add Stage D3 J716fAudioService IOUserClient + macOS-built J716fAudio.driver HAL plug-in.",
 ]
 [[area.evidence]]
 kind = "source"
-reference = "configs/j716f_defconfig"
-result = "Default Stage 7+ desktop defconfig keeping audio subsystems disabled"
+reference = "package/audio/J716fAdspProbe.cpp"
+result = "Stage D1/D2 SM8250 ADSP PIL/SMP2P/GLINK/APR + 4x CS35L41 + PRI_MI2S_RX bring-up driver"
+[[area.evidence]]
+kind = "source"
+reference = "package/audio/tests/J716fAudioTest.c"
+result = "Host C11 ASan/UBSan test suite covering GPT+FAT16, CS35L41x4, Q6AFE/ADM/ASM APR v2, and board constants"
 
 [[area]]
 id = "power"

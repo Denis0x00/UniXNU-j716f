@@ -1149,6 +1149,14 @@ int j716f_ufs_rtc_load(uint8_t out64[64]) {
   return rc;
 }
 
+int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst) {
+  if (!dst || count4k == 0u || count4k > 64u) return -22;
+  if (!j716f_r41_kernel::transport.online()) return -19;
+  const bool ok = j716f_r41_kernel::transport.readBlocksWithSink(
+      j716f_r41::kKnownLun, lba4k, count4k, j716f_ram_store::copyOutSink, dst);
+  return ok ? 0 : -5;
+}
+
 int j716f_ufs_rtc_save(const uint8_t in64[64]) {
   using namespace j716f_ram_store;
   if (!in64) return -22;

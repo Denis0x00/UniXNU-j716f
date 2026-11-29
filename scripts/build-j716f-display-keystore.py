@@ -724,6 +724,19 @@ def main() -> None:
     smmu_srcs = sorted(smmu_dir.glob('ArmSmmu4K*.c'))
     usb_dir = ROOT / 'kits/j716f/usb'
     usb_cdc_src = usb_dir / 'J716fUsbDebugCdc.cpp'
+    audio_dir = ROOT / 'kits/j716f/audio'
+    audio_c_names = (
+        'QcomSmem.c',
+        'QcomSmp2p.c',
+        'QcomGlink.c',
+        'QcomQmp.c',
+        'QcomMdt.c',
+        'J716fFat16.c',
+        'J716fCs35l41.c',
+        'J716fQ6Apr.c',
+    )
+    audio_c_srcs = [audio_dir / n for n in audio_c_names]
+    audio_probe_src = audio_dir / 'J716fAdspProbe.cpp'
 
     for src in (
         legacy_src,
@@ -1008,6 +1021,8 @@ def main() -> None:
     adreno_accel_late = OUT / 'NativeAdrenoAccelerator.late.o'
     adreno_pm4_obj = OUT / 'AdrenoPM4.o'
     adreno_fw_objs = [OUT / f'{s.stem}.o' for s in adreno_fw_srcs]
+    audio_c_objs = [OUT / f'{s.stem}.o' for s in audio_c_srcs]
+    audio_probe_obj = OUT / 'J716fAdspProbe.o'
     smmu_objs = [OUT / f'{s.stem}.o' for s in smmu_srcs]
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
 
@@ -1494,6 +1509,22 @@ def main() -> None:
         ['-I', str(usb_dir), '-I', str(input_dir)],
         allow_warnings=False,
     )
+    for audio_src, audio_obj in zip(audio_c_srcs, audio_c_objs):
+        compile_c_from_record(
+            c_record,
+            record,
+            audio_src,
+            audio_obj,
+            ['-I', str(audio_dir)],
+            allow_warnings=False,
+        )
+    compile_cxx_from_record(
+        record,
+        audio_probe_src,
+        audio_probe_obj,
+        ['-I', str(audio_dir), '-I', str(input_dir)],
+        allow_warnings=False,
+    )
 
     # 7. Archive libNativeLegacyDisplay.late.a and write build-report.json
     archive = OUT / 'libNativeLegacyDisplay.late.a'
@@ -1541,6 +1572,8 @@ def main() -> None:
         *adreno_fw_objs,
         *smmu_objs,
         usb_cdc_obj,
+        *audio_c_objs,
+        audio_probe_obj,
     ]
     run([ar, 'rcs', archive, *members])
 
@@ -1589,6 +1622,8 @@ def main() -> None:
         *adreno_fw_srcs,
         *smmu_srcs,
         usb_cdc_src,
+        *audio_c_srcs,
+        audio_probe_src,
     ]
     def rel_key(p: Path) -> str:
         return os.path.relpath(p, ROOT)

@@ -149,6 +149,11 @@ jobs:
           test -f "$TREE/kits/ArmSmmu4K/ArmSmmu4K.h"
           test -f "$TREE/kits/ArmSmmu4K/ArmSmmu4KStreams.c"
           test -f "$TREE/kits/j716f/usb/J716fUsbDebugCdc.cpp"
+          test -f "$TREE/kits/j716f/audio/J716fAudioBoard.h"
+          test -f "$TREE/kits/j716f/audio/J716fFat16.c"
+          test -f "$TREE/kits/j716f/audio/J716fCs35l41.c"
+          test -f "$TREE/kits/j716f/audio/J716fQ6Apr.c"
+          test -f "$TREE/kits/j716f/audio/J716fAdspProbe.cpp"
           test -f "$TREE/scripts/build-j716f-storage-active.py"
           test -f "$TREE/scripts/build-j716f-display-keystore.py"
           test -f "$TREE/scripts/build-j716f-ath11k-wifi.py"
@@ -401,6 +406,21 @@ jobs:
             -o "$OUT/test_rtc_board"
           "$OUT/test_rtc_board"
 
+          echo "=== Test 20: J716fAudio (LUN4 GPT+FAT16, QcomMdt/IPC, 4x CS35L41, Q6AFE/ADM/ASM APR v2) ==="
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I"device/package/audio" \
+            "device/package/audio/QcomSmem.c" \
+            "device/package/audio/QcomSmp2p.c" \
+            "device/package/audio/QcomGlink.c" \
+            "device/package/audio/QcomQmp.c" \
+            "device/package/audio/QcomMdt.c" \
+            "device/package/audio/J716fFat16.c" \
+            "device/package/audio/J716fCs35l41.c" \
+            "device/package/audio/J716fQ6Apr.c" \
+            "device/package/audio/tests/J716fAudioTest.c" \
+            -o "$OUT/test_audio"
+          "$OUT/test_audio"
+
       - name: Run upstream GopFramebuffer fence-wait sanitizer regression check
         run: |
           (cd unixnu/drivers/GopFramebuffer && python3 Test/check-fence-wait.py)
@@ -415,6 +435,6 @@ jobs:
             echo '## J716F Device CI'
             echo '- Official `./unixnu` Format 2 `defconfig`, `status`, `tree`, and `build package` passed'
             echo '- `dts/j716f.dts` compiled with `dtc` and converted to valid Apple Device Tree (ADT)'
-            echo '- All 19 C/C++ ASan/UBSan storage/SMMU/SHNGROOT/persistent-store/USB/battery/GPU/GMU/CP/ZAP/backlight/DPU/WCN/BT-Type0/RTC unit tests compiled and passed'
+            echo '- All 20 C/C++ ASan/UBSan storage/SMMU/SHNGROOT/persistent-store/USB/battery/GPU/GMU/CP/ZAP/backlight/DPU/WCN/BT-Type0/RTC/Audio unit tests compiled and passed'
             echo '- Python Data seed, Phase 4b GPU packer, & USB GSC1 wire tests and `porting.toml` schema validation passed'
           } >> "$GITHUB_STEP_SUMMARY"
