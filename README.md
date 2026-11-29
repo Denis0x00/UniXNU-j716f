@@ -27,6 +27,8 @@ package/input/                 # Unmodified NativeHidInput (21H461 IOHIDDevice) 
 package/power/                 # SM8250-AC EPSS 3-domain CPUfreq + L3 (cpufreq=4), PM8150B battery (j716f-battery=1), & PM8150 SPMI v5 RTC
 package/gpu/                   # Adreno 650 v2.0 Phase 1..4c KMD (GMU, ArmSmmu4K, CP, TZ PAS 13 ZAP, Ring/IRQ, AGXAccelerator)
 package/wireless/              # QCA6390 Wi-Fi 6 (ath11k + MHI/BHIe + QRTR/QMI + en0) & Bluetooth 5.2 (GENI UART6 IBS + Skywalk + BlueTool/Type0)
+package/audio/                 # SM8250 ADSP/LPASS PIL + 4x CS35L41 + Bolero DMIC0..3 + QDSP6 APR v2 + J716fAudio CoreAudio IOService
+hal/                           # iPadOS 17 full-duplex CoreAudio AudioServerPlugIn (J716fAudio.driver: stereo speakers + mono mic)
 package/usb/                   # Bare-metal SM8250 DWC3 USB CDC-ACM debug terminal (j716f-usb=1) & reboot-mode control
 socs/sm8250/                   # SM8250 SoC config, DTSI, SMP/Edge patches, UFS HCI/SMMU & GENI UART library + host tests
 scripts/
@@ -114,10 +116,19 @@ scripts/
     QCA6390 GENI UART6 3.2 Mbps IBS TX/RX native Bluetooth 5.2 (`Skywalk`
     `com.apple.uart.sk.bluetooth` + `BlueTool` + `QcaBTType0.dylib`, live BLE
     extended scan and Classic Bluetooth pairing/connection).
+  - **SM8250 ADSP / 4× CS35L41 Speakers & Bolero DMIC Full-Duplex CoreAudio (verified on hardware)**:
+    Hardware-verified UFS LUN 4 `modem_a` split ADSP PIL boot (TZ PAS 1, ~100 ms),
+    GLINK `apr_audio_svc`, 4× Cirrus Logic CS35L41 Rev B2 (`0x40..0x43`) stereo
+    playback over `PRI_MI2S_RX`, built-in Bolero VA/TX Macro digital MEMS
+    microphones (`DMIC0..DMIC3`, LPI GPIO 6/7/8/9, PM8150B GPIO 1/12) capture over
+    `TX_CODEC_DMA_TX_3` (`Q6ASM` Session 2), and 4K-signed full-duplex iPadOS 17
+    `J716fAudio.driver` CoreAudio AudioServerPlugIn (19.2 MHz clock patch,
+    coexisting with `BTAudioHALPlugin.driver`; verified live stereo output +
+    Safari WebKit microphone capture `in_pk=24514`, `in_miss=0`, `err=0`).
 
-Next milestones: ADSP/WCD audio output, native USB (`QcomDwc3`), SLPI sensors,
-and upstream `ShengUfs` SM8250 convergence. See [porting.toml](porting.toml) for
-the full structured per-area record.
+Next milestones: native USB (`QcomDwc3`), SLPI sensors, and upstream `ShengUfs`
+SM8250 convergence. See [porting.toml](porting.toml) for the full structured
+per-area record.
 
 ## Building with Official `./unixnu`
 
