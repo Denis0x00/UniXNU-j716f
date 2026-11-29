@@ -78,6 +78,7 @@ findings = [
   "Updated j716f-ci.yml tree staging check and Test 17 to include package/wireless/J716fBtTransport.h/.c and J716fMhiQrtr.h/.c alongside the expanded 8-suite J716fWcnBoardTest.c (adding QRTR/QMI TLV wire codec tests).",
   "Updated j716f-ci.yml tree staging check and Test 17 (9 suites) to include Stage C4b-2a ath11k adapters, J716fWifiNet.cpp, J716fWifiStack.cpp, scripts/build-j716f-ath11k-wifi.py, and Apple80211 WifiScan/WifiScanPolicy host sanitizer tests.",
   "Added Test 18 (J716fBtType0Test under ASan/UBSan) and Test 19 (J716fRtcBoardTest under ASan/UBSan) to j716f-ci.yml, and extended patches/xnu/j716f-wifi-launchd-cache.patch to mount /System/Library/xpc, /usr/lib (QcaBTType0.dylib), and /usr/sbin (bluetoothd, BlueTool) under j716f-bt=1 / j716f-wifi=1.",
+  "Synced .github/workflows/j716f-gpu-addon.yml upstream UniXNU pin from e7bddb9a7eec to fdf81eaa832c (AdrenoMetal 85832c3a PR #74 16-byte IOSurface row alignment + GopFramebuffer 0fcda4f1 PR #11 progress-meter handoff) after verifying 22/22 build/addon anchors against UniXNU@fdf81eaa, updated j716f-ci.yml summary to 19 C/C++ ASan/UBSan suites, and refreshed README.md/porting.toml status records.",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository.",
@@ -87,7 +88,7 @@ limits = [
   "Two minimal pending upstream core patches (patches/unixnu-core/0001..0002) remain for real-hardware ADT AAPL,phandle emission and Android bootimg v2 assembly while keeping default board.toml compatible with unmodified upstream UniXNU/UniXNU.",
 ]
 next_action = [
-  "Complete Phase 4b GPU addon hardware activation (j716f-gpu-metal=1), add unixnu GitHub topic, and converge storage onto upstream ShengUfs.",
+  "Upstream patches/unixnu-core/0001..0002 to UniXNU/UniXNU, refresh UniXNU devices.toml to the latest Format 2 revision, converge storage onto upstream ShengUfs, and bring up ADSP/WCD audio and native QcomDwc3 USB.",
 ]
 [[area.evidence]]
 kind = "source"
@@ -204,11 +205,11 @@ status = "device-verified"
 components = []
 paths = ["socs/sm8250/kits/Sm8250Platform/AppsSmmuLock.h", "socs/sm8250/kits/Sm8250Platform/AppsSmmuOwner.h", "socs/sm8250/kits/Sm8250Platform/AppsSmmuOwner.cpp", "socs/sm8250/kits/Sm8250Platform/tests/AppsSmmuOwner.cpp", "socs/sm8250/kits/Sm8250Platform/tests/AppsSmmuOwnerPeer.cpp"]
 inputs = [
-  "TB-J716F 6 GiB LPDDR5 DRAM layout, 3.5 GiB contiguous XNU owned window (0xE0000000 in board.toml inside uefi-j716f High RAM 0xFFC20000..0x1F8000000; earlier Stage 7 used 2 GiB / 0x80000000 and Stage 6 used 256 MiB / 0x10000000), APPS SMMU (0x15000000).",
+  "TB-J716F 6 GiB LPDDR5 DRAM layout, 4.25 GiB contiguous XNU owned window (0x110000000 in board.toml inside merged uefi-j716f High RAM 0xD0000000..0x1F8000000) plus Low RAM 0/1 exported via darwinboot-memory-outside (~909 MiB dynamic GPU WC VRAM pool + 64 MiB 32-bit WCN DMA arena), APPS SMMU (0x15000000).",
 ]
 configuration = [
-  "board.toml [payload.adt] requests owned_memory_size = 0xE0000000 (3.5 GiB = 3584 MiB), leaving ~284 MiB headroom for DarwinBoot 2 MiB alignment and temporary loader allocations; XNU native-4k-bootstrap-capacity.patch supports up to 6 GiB.",
-  "AppsSmmuOwner coordinates exclusive APPS SMMU handoff and DMA lifetime tracking for SM8250 UFS.",
+  "board.toml [payload.adt] requests owned_memory_size = 0x110000000 (4.25 GiB = 4352 MiB) and owned_memory_outside_ranges = 8, leaving 384 MiB High RAM headroom for DarwinBoot 2 MiB alignment and temporary loader allocations; XNU native-4k-bootstrap-capacity.patch supports up to 6 GiB.",
+  "AppsSmmuOwner coordinates exclusive APPS SMMU handoff and DMA lifetime tracking for SM8250 UFS, DPU Stage-1 CB 4, and QCA6390 PCIe0 SID 0x1C01.",
 ]
 procedure = [
   "Compile and execute AppsSmmuOwner host sanitizer tests across translation units in CI.",
@@ -223,10 +224,10 @@ completion = [
   "All memory reservations remain non-overlapping and APPS SMMU DMA handoff operates stably under XNU storage I/O.",
 ]
 limits = [
-  "General-purpose IOMMU/SMMU page-table management for additional peripherals (GPU/USB/Wi-Fi) is not yet implemented.",
+  "APPS SMMU Stage-1/bypass mappings are verified for UFS, Display DPU CB 4, KGSL GPU/GMU, USB Debug, and QCA6390 PCIe0; ADSP audio and native QcomDwc3 USB SMMU contexts remain to be added.",
 ]
 next_action = [
-  "Evaluate adopting the low DRAM bank (0x80000000) beyond the current 3.5 GiB High RAM window via DarwinBoot owned_memory_outside_ranges / excluded_ranges (following sheng/uefi-sheng) for heavy 3D Metal workloads.",
+  "Reserve <4 GiB cyclic DMA buffers and SMMU mappings for ADSP audio and native QcomDwc3 USB.",
 ]
 [[area.evidence]]
 kind = "source"
@@ -361,13 +362,13 @@ findings = [
   "Extended scripts/build-j716f-display-keystore.py with optional J716F_ATH11K_ARCHIVE support to late-stage J716fWifiNet.cpp, compile J716fWifiStack.cpp, and unpack the 110-object freestanding libJ716fAth11kWifi.a into libNativeLegacyDisplay.late.a while keeping public/CI builds decoupled.",
 ]
 completion = [
-  "Native XNU framebuffer/display driver (GopFramebuffer / IOMobileFramebufferLegacy) with Adreno 650 fb-gpu=1 scanout, RM692E6 DSI0 CoreBrightness backlight control, and AppleKeyStoreState (aks=1) render iPadOS WindowServer/SpringBoard cleanly on hardware.",
+  "Native XNU framebuffer/display driver (GopFramebuffer / IOMobileFramebufferLegacy) with Adreno 650 fb-gpu=1 scanout, zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2), RM692E6 DSI0 CoreBrightness backlight control, and AppleKeyStoreState (aks=1) render iPadOS WindowServer/SpringBoard cleanly on hardware.",
 ]
 limits = [
-  "Scanout targets the inherited 2560x1600 UEFI GOP framebuffer (CPU scanout by default, opt-in Adreno 650 fb-gpu=1 GPU scanout verified); dynamic DPU direct scanout (dpu-scanout=2) is not yet enabled.",
+  "Default board.toml keeps conservative CPU GOP scanout enabled while opt-in Adreno 650 fb-gpu=1 GPU scanout and zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2) are hardware-verified on TB-J716F.",
 ]
 next_action = [
-  "Integrate DPU direct scanout (dpu-scanout=2) and evaluate QCA6390 Wi-Fi/Bluetooth and QcomDwc3 native USB bring-up.",
+  "Promote verified fb-gpu=1 and dpu-scanout=2 defaults once runtime addon packaging converges onto [payload.runtime], and evaluate upstreaming SM8250 DPU constants and handoffAbandon.",
 ]
 [[area.evidence]]
 kind = "source"
@@ -487,15 +488,16 @@ findings = [
   "Updated package/gpu/J716fGpuProbe.cpp to discover free physical DRAM ranges dynamically from /chosen/darwinboot-memory-outside (clipped to verified TB-J716F DRAM banks with legacy fallback), replacing the hardcoded 0xD0000000/0x1E0000000 VRAM slices for compatibility with 4.25 GiB XNU RAM (hardware-verified 4 WC VRAM runs totaling 1000832 KiB / ~977.4 MiB with zero overlap).",
   "Carved a dedicated 16 MiB, 8 MiB-aligned <4 GiB DMA arena (0x9a800000 + 0x1000000, exported via j716f_wcn_dma_arena) from the low /chosen/darwinboot-memory-outside run in J716fGpuProbe.cpp for QCA6390 PCIe0 32-bit power-of-two aligned MHI/BHIe DMA while retaining 980352 KiB (~957.4 MiB) for the Adreno 650 WC VRAM pool.",
   "Expanded the reserved <4 GiB WCN DMA arena in J716fGpuProbe.cpp from 16 MiB to 64 MiB (0x97800000 + 0x4000000) to accommodate QCA6390 amss20.bin BHIe segments, QMI WLFW host memory chunks (6016 KiB DDR + 864 KiB CALDB), and ath11k CE/DP rings while retaining 931200 KiB (~909.4 MiB) for Adreno 650 WC VRAM.",
+  "Updated .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU fdf81eaa832c (AdrenoMetal 85832c3a PR #74 16-byte IOSurface row alignment + GopFramebuffer 0fcda4f1) with all 14 iOS 17 / A650 patch anchors verified intact.",
 ]
 completion = [
   "Adreno 650 GMU cold-start, ArmSmmu4K GPU/GMU contexts, CP/zap shader bring-up, full A650 KMD (Phase 3b + 4a), AdrenoMetal/Turnip 3D acceleration (Phase 4b), and smooth fb-gpu=1 + RW-coherent GPU scanout on persistent Data (Phase 4c).",
 ]
 limits = [
-  "Adreno 650 Metal 3D acceleration + fb-gpu=1 GPU scanout + RW-import IO-coherence are hardware-verified on persistent UFS Data with zero CP/SMMU faults; remaining optional polish includes dynamic GPU DCVS, low-bank DRAM adoption (+1.1 GiB), and Turnip GMEM / DPU direct scanout exploration.",
+  "Adreno 650 Metal 3D acceleration + fb-gpu=1 GPU scanout + dpu-scanout=2 + RW-import IO-coherence are hardware-verified on persistent UFS Data with zero CP/SMMU faults; remaining optional polish includes dynamic GPU DCVS, Turnip GMEM tuning, and shader pipeline warmup.",
 ]
 next_action = [
-  "Advance board peripherals (DSI backlight, Wi-Fi/BT, audio) and optional GPU DCVS / DPU direct scanout.",
+  "Evaluate dynamic GPU DCVS (GMU XO busy counter + HFI), Turnip GMEM/shader cache warmup, and upstreaming A650 compatibility fixes to AdrenoMetal/metal2vulkan.",
 ]
 [[area.evidence]]
 kind = "source"
@@ -683,7 +685,7 @@ limits = [
   "Normalized stock DTB and unique chip ID remain user-provided local inputs per proprietary-files.txt.",
 ]
 next_action = [
-  "Verify end-to-end Phase 4b GPU addon boot.img assembly via scripts/pack-j716f-gpu-addon.py and refresh upstream UniXNU devices.toml record after adding the unixnu GitHub topic.",
+  "Converge GPU/Wi-Fi/Bluetooth overlay packing onto official UniXNU [payload.runtime] packaging and verify refreshed UniXNU devices.toml publication.",
 ]
 [[area.evidence]]
 kind = "source"
@@ -758,7 +760,7 @@ limits = [
   "Bounded early-log RAM ring may wrap under verbose output; hardware UART is not required but remains unavailable externally.",
 ]
 next_action = [
-  "Capture Phase 4b GPU Metal addon runtime telemetry over USB Debug CDC-ACM during j716f-gpu-metal=1 hardware bring-up.",
+  "Extend USB Debug CDC-ACM diagnostics for upcoming ADSP/WCD audio and native QcomDwc3 USB bring-up.",
 ]
 [[area.evidence]]
 kind = "source"
