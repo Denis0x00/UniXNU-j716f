@@ -7,8 +7,8 @@ on:
         description: New installation logical Data size in GiB (preserve the result)
         required: true
         type: choice
-        default: '16'
-        options: ['3', '4', '8', '16', '32', '64']
+        default: '25'
+        options: ['3', '4', '8', '16', '25', '32', '64']
   push:
     tags:
       - 'run-data-seed-*'
@@ -25,7 +25,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 120
     env:
-      DATA_GIB: ${{ inputs.data_gib || '16' }}
+      DATA_GIB: ${{ inputs.data_gib || '25' }}
     steps:
       - name: Checkout public workflow and scripts
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
