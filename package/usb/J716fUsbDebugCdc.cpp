@@ -50,6 +50,7 @@ extern int j716f_adsp_boot_now(void) __attribute__((weak_import));
 extern int j716f_audio_amp_probe_now(void) __attribute__((weak_import));
 extern int j716f_audio_play_tone_now(void) __attribute__((weak_import));
 extern int j716f_audio_service_start_now(void) __attribute__((weak_import));
+extern int j716f_audio_mic_test_now(uint32_t dmic_idx) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
 
 extern volatile uint32_t armcpu_smp_running __attribute__((weak_import));
@@ -850,6 +851,24 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(abuf);
         } else {
             s.reply.writeStr("[usb] AUDIO.SVC: unavailable\r\n");
+        }
+    } else if (strEq(raw, "audio.mic") || strStarts(raw, "audio.mic ")) {
+        if (&j716f_audio_mic_test_now && &j716f_adsp_snapshot) {
+            uint32_t dmic = 0u;
+            if (strStarts(raw, "audio.mic ")) {
+                const char *p = raw + 10;
+                bool ok = false;
+                const uint32_t v = parseUint(p, &ok);
+                if (ok && v <= 3u) dmic = v;
+            }
+            const int rc = j716f_audio_mic_test_now(dmic);
+            snprintf(buf, sizeof(buf), "[usb] AUDIO.MIC(%u): rc=%d\r\n", dmic, rc);
+            s.reply.writeStr(buf);
+            static char abuf[3072];
+            j716f_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr(abuf);
+        } else {
+            s.reply.writeStr("[usb] AUDIO.MIC: unavailable\r\n");
         }
     } else if (strEq(raw, "wcn") || strEq(raw, "wcn.status")) {
         if (&j716f_wcn_snapshot) {

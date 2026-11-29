@@ -141,6 +141,7 @@ struct AudioState {
     Window gccLow, gccQup0, gccCore, gccVote;
     Window tlmmNorth, tlmmSouth, tlmmWest;
     Window qupWrap, i2cSe, smmuW;
+    Window lpiTlmmW, vaMacroW, txMacroW;
 
     /* Survey & IPC telemetry */
     uint32_t smemBits = 0;
@@ -190,6 +191,10 @@ struct AudioState {
     uint32_t aprTokenSeq = 1;
     uint32_t aprRxTotal = 0;
     uint32_t writeDoneCount = 0;
+    uint32_t readDoneCount = 0;
+    J716fAsmReadDone readDoneQ[16] = {};
+    uint32_t readDoneHead = 0;
+    uint32_t readDoneTail = 0;
 
     /* I2C QUP0 SE4 & 4x CS35L41 state */
     bool i2cReady = false;
@@ -258,6 +263,38 @@ struct AudioState {
     uint32_t svcResyncs = 0;
     int32_t svcLastErr = 0;
     uint32_t svcGain = 15u;
+
+    /* Stage D4: Bolero DMIC hardware + Q6ASM capture (session 2) + CoreAudio input */
+    bool micHwReady = false;
+    uint32_t micDmicIdx = 0u; /* 0 = DMIC0 (speaker-mic), 2 = DMIC2 (handset-mic) */
+    uint32_t micMacroVoteHandle = 0u;
+    uint32_t micDcodecVoteHandle = 0u;
+    uint32_t micClkMask = 0u;
+    uint32_t micVaCoreId = 0u;
+    uint32_t micPmEnInfo = 0u;
+    uint32_t micPmSelInfo = 0u;
+    int32_t micStage = 0;
+    int32_t micErr = 0;
+    uint32_t micTestAsked = 0u;
+    uint32_t micTestGot = 0u;
+    uint32_t micTestBytes = 0u;
+    int32_t micTestPeak = 0;
+    int32_t micTestMean = 0;
+    uint32_t micTestNz = 0u;
+    int16_t micTestMin = 0;
+    int16_t micTestMax = 0;
+    bool capRunning = false;
+    uint16_t capCoppId = 0u;
+    uint32_t capMemHandle = 0u;
+    uint32_t capInFlight = 0u;
+    uint64_t capNext = 0u;
+    uint64_t capDone = 0u;
+    uint64_t capPos = 0u;
+    int64_t capBaseGap = 0;
+    uint32_t capStarts = 0u;
+    uint32_t capStops = 0u;
+    uint32_t capResyncs = 0u;
+    int32_t capLastErr = 0;
 };
 
 AudioState g;
@@ -549,13 +586,30 @@ void glinkReceiveCb(void *, QcomGlinkChannel *ch, const uint8_t *data, uint32_t 
     ++g.aprRxTotal;
 
     J716fAprMsg msg = {};
-    if (j716f_apr_parse(data, length, &msg) == 0 && msg.opcode == Q6_ASM_DATA_EVENT_WRITE_DONE_V2) {
-        __atomic_add_fetch(&g.writeDoneCount, 1u, __ATOMIC_RELAXED);
-        if (__atomic_load_n(&g.svcServing, __ATOMIC_ACQUIRE)) {
-            __atomic_add_fetch(&g.svcWriteDonePending, 1u, __ATOMIC_ACQ_REL);
-            if (g.svcWakeLock) IOLockWakeup(g.svcWakeLock, &g.svcWakeVar, false);
+    if (j716f_apr_parse(data, length, &msg) == 0) {
+        if (msg.opcode == Q6_ASM_DATA_EVENT_WRITE_DONE_V2) {
+            __atomic_add_fetch(&g.writeDoneCount, 1u, __ATOMIC_RELAXED);
+            if (__atomic_load_n(&g.svcServing, __ATOMIC_ACQUIRE)) {
+                __atomic_add_fetch(&g.svcWriteDonePending, 1u, __ATOMIC_ACQ_REL);
+                if (g.svcWakeLock) IOLockWakeup(g.svcWakeLock, &g.svcWakeVar, false);
+            }
+            return;
         }
-        return;
+        if (msg.opcode == Q6_ASM_DATA_EVENT_READ_DONE_V2) {
+            J716fAsmReadDone rd = {};
+            if (j716f_apr_decode_asm_read_done(&msg, &rd) == 0 && g.aprLock) {
+                IOLockLock(g.aprLock);
+                const uint32_t next = (g.readDoneHead + 1u) & 15u;
+                if (next != g.readDoneTail) {
+                    g.readDoneQ[g.readDoneHead] = rd;
+                    g.readDoneHead = next;
+                }
+                IOLockUnlock(g.aprLock);
+                __atomic_add_fetch(&g.readDoneCount, 1u, __ATOMIC_RELAXED);
+                if (g.svcWakeLock) IOLockWakeup(g.svcWakeLock, &g.svcWakeVar, false);
+            }
+            return;
+        }
     }
     if (g.aprLock && length <= sizeof(g.inbox[0].data)) {
         IOLockLock(g.aprLock);
@@ -1681,16 +1735,278 @@ cleanup:
     return rc;
 }
 
-/* ---- Stage D3: CoreAudio AudioServerPlugIn service (J716fAudio IOService) ---- */
+/* ---- Stage D3/D4: CoreAudio AudioServerPlugIn service (J716fAudio IOService) ---- */
 constexpr uint32_t kSvcPeriodFrames = J716F_AUDIO_PERIOD_FRAMES; /* 480 frames = 10 ms */
 constexpr uint32_t kSvcPeriodBytes  = kSvcPeriodFrames * J716F_AUDIO_OUT_CHANNELS * 2u; /* 1920 B */
+constexpr uint32_t kSvcCapBytes     = kSvcPeriodFrames * J716F_AUDIO_IN_CHANNELS * 2u;  /* 960 B */
 constexpr uint32_t kSvcSlots        = 8u;
 constexpr uint32_t kSvcInFlight     = 4u;
 constexpr uint32_t kSvcDmaBytes     = 65536u;
+constexpr uint32_t kSvcOutDmaBytes  = 32768u; /* [0 .. 32 KiB) playback */
+constexpr uint32_t kSvcCapDmaOff    = 32768u; /* [32 .. 64 KiB) capture */
+constexpr uint32_t kSvcCapDmaBytes  = 32768u;
 constexpr uint32_t kSvcRingFrames   = J716F_AUDIO_RING_FRAMES;
 constexpr uint32_t kSvcLeadFrames   = 30u * kSvcPeriodFrames; /* 300 ms */
 constexpr uint32_t kSvcKeepMs       = 5000u;
 constexpr int64_t  kSvcDriftLimit   = 3 * static_cast<int64_t>(kSvcPeriodFrames);
+
+/* ---- Stage D4: PM8150B SPMI GPIO helper for DMIC_EN (GPIO 12) & DMIC_SEL (GPIO 1) ---- */
+int spmiWaitDone(volatile uint32_t *eng) {
+    for (uint32_t i = 0; i < 100000u; ++i) {
+        const uint32_t st = eng[0x08u / 4u];
+        if (st & 1u) return (st & 0xEu) ? 2 : 0;
+    }
+    return 1;
+}
+
+int spmiRead8(volatile uint32_t *obs, uint8_t reg, uint8_t *out) {
+    if (!obs || !out) return 3;
+    obs[0x00u / 4u] = (1u << 27) | (static_cast<uint32_t>(reg) << 4);
+    const int rc = spmiWaitDone(obs);
+    if (!rc) *out = static_cast<uint8_t>(obs[0x18u / 4u]);
+    return rc;
+}
+
+int spmiWrite8(volatile uint32_t *chnl, uint8_t reg, uint8_t val) {
+    if (!chnl) return 3;
+    chnl[0x10u / 4u] = val;
+    chnl[0x00u / 4u] = static_cast<uint32_t>(reg) << 4;
+    return spmiWaitDone(chnl);
+}
+
+/* Packs diagnostic word: (owner<<28)|(subtype<<20)|(before44<<12)|(after44<<4)|(rc&0xF) */
+uint32_t configPm8150bGpioOut(uint16_t ppid, bool high) {
+    Window coreW, cnfgW;
+    if (!mapWindow(coreW, J716F_AUDIO_SPMI_CORE_PHYS, 0x2000u) ||
+        !mapWindow(cnfgW, J716F_AUDIO_SPMI_CNFG_PHYS, 0x2000u)) {
+        unmapWindow(coreW);
+        unmapWindow(cnfgW);
+        return 0xFu;
+    }
+    volatile uint32_t *core = reinterpret_cast<volatile uint32_t *>(coreW.va);
+    volatile uint32_t *cnfg = reinterpret_cast<volatile uint32_t *>(cnfgW.va);
+    const uint32_t apids = core[1] & 0x7FFu;
+    int apid = -1, owner = 15;
+    for (uint32_t i = 0; i < apids && i < 512u; ++i) {
+        const uint32_t m = core[(0x0900u + 4u * i) / 4u];
+        if (!m || ((m >> 8) & 0xFFFu) != ppid) continue;
+        const int own = static_cast<int>(cnfg[(0x0700u + 4u * i) / 4u] & 7u);
+        if (apid < 0 || own == 0) { apid = static_cast<int>(i); owner = own; }
+    }
+    unmapWindow(cnfgW);
+    unmapWindow(coreW);
+    if (apid < 0) return 0xEu;
+
+    uint8_t subtype = 0u, before44 = 0u, after44 = 0u;
+    int rc = 0;
+    const uint64_t obsPhys = J716F_AUDIO_SPMI_OBSRVR_PHYS + 0x80ULL * static_cast<uint64_t>(apid);
+    Window obsW;
+    if (mapWindow(obsW, obsPhys & ~0xFFFULL, 0x1000u)) {
+        volatile uint32_t *obs = reinterpret_cast<volatile uint32_t *>(obsW.va + (obsPhys & 0xFFFu));
+        (void)spmiRead8(obs, 0x05u, &subtype);
+        rc = spmiRead8(obs, 0x44u, &before44);
+        after44 = before44;
+        if (rc == 0 && owner == 0) {
+            Window chW;
+            const uint64_t chPhys = J716F_AUDIO_SPMI_CHNLS_PHYS + 0x10000ULL * static_cast<uint64_t>(apid);
+            if (mapWindow(chW, chPhys, 0x1000u)) {
+                volatile uint32_t *ch = reinterpret_cast<volatile uint32_t *>(chW.va);
+                const uint8_t outSrc = high ? 0x80u : 0x00u;
+                rc = spmiWrite8(ch, 0x40u, 0x01u); /* MODE_CTL: digital output */
+                if (!rc) rc = spmiWrite8(ch, 0x42u, 0x05u); /* DIG_PULL_CTL: no pull */
+                if (!rc) rc = spmiWrite8(ch, 0x44u, outSrc); /* DIG_OUT_SRC_CTL: constant HIGH/LOW */
+                if (!rc) rc = spmiWrite8(ch, 0x45u, 0x02u); /* DIG_OUT_DRV_CTL: CMOS medium */
+                if (!rc) rc = spmiWrite8(ch, 0x46u, 0x80u); /* EN_CTL: enable */
+                if (!rc) (void)spmiRead8(obs, 0x44u, &after44);
+                unmapWindow(chW);
+            } else {
+                rc = 0xDu;
+            }
+        } else if (owner != 0) {
+            rc = 0xCu;
+        }
+        unmapWindow(obsW);
+    } else {
+        rc = 0xBu;
+    }
+    return ((static_cast<uint32_t>(owner) & 0xFu) << 28) |
+           (static_cast<uint32_t>(subtype) << 20) |
+           (static_cast<uint32_t>(before44) << 12) |
+           (static_cast<uint32_t>(after44) << 4) |
+           (static_cast<uint32_t>(rc) & 0xFu);
+}
+
+bool popReadDone(J716fAsmReadDone *out) {
+    if (!g.aprLock || !out) return false;
+    bool got = false;
+    IOLockLock(g.aprLock);
+    if (g.readDoneTail != g.readDoneHead) {
+        *out = g.readDoneQ[g.readDoneTail];
+        g.readDoneTail = (g.readDoneTail + 1u) & 15u;
+        got = true;
+    }
+    IOLockUnlock(g.aprLock);
+    return got;
+}
+
+void drainReadDoneQueue() {
+    if (!g.aprLock) return;
+    IOLockLock(g.aprLock);
+    g.readDoneTail = g.readDoneHead;
+    IOLockUnlock(g.aprLock);
+}
+
+void selectBoleroDmicLocked(uint32_t dmicIdx) {
+    if (!g.txMacroW.va) return;
+    if (dmicIdx > 3u) dmicIdx = 0u;
+    g.micDmicIdx = dmicIdx;
+    constexpr uint32_t kDec = J716F_BOLERO_DECIMATOR;
+    const uint32_t muxCfg0 = 0x0100u + 8u * kDec; /* CDC_TX_INP_MUX_ADC_MUX2_CFG0 = 0x0110 */
+    const uint32_t muxCfg1 = 0x0104u + 8u * kDec; /* CDC_TX_INP_MUX_ADC_MUX2_CFG1 = 0x0114 */
+    const uint32_t pathCtl = 0x0400u + 0x80u * kDec; /* CDC_TX2_TX_PATH_CTL = 0x0500 */
+    const uint32_t pathCfg = 0x0404u + 0x80u * kDec; /* CDC_TX2_TX_PATH_CFG0 = 0x0504 */
+    const uint32_t volCtl  = 0x040Cu + 0x80u * kDec; /* CDC_TX2_TX_VOL_CTL = 0x050C */
+    const uint32_t sec2    = 0x0418u + 0x80u * kDec; /* CDC_TX2_TX_PATH_SEC2 = 0x0518 */
+
+    /* Mute DEC2 while switching mux */
+    wr32(g.txMacroW, pathCtl, (rd32(g.txMacroW, pathCtl) & ~0x3Fu) | 0x04u | 0x10u);
+    /* Select MSM_DMIC (0) in CFG1, and DMIC0..DMIC3 (1..4) in CFG0 bits [7:4] */
+    wr32(g.txMacroW, muxCfg1, rd32(g.txMacroW, muxCfg1) & ~0x3u);
+    wr32(g.txMacroW, muxCfg0, (rd32(g.txMacroW, muxCfg0) & ~0xF0u) | (((dmicIdx + 1u) & 0xFu) << 4));
+    /* ADC_DMIC_SEL = 1 (bit 7), HPF = 75 Hz (1 << 5), ADC_MODE = default (0) */
+    wr32(g.txMacroW, pathCfg, (rd32(g.txMacroW, pathCfg) & ~0xE6u) | 0xA0u);
+    /* Enable DEC2 clock (bit 5) at 48 kHz (0x04), keep muted during HPF reset */
+    wr32(g.txMacroW, pathCtl, (rd32(g.txMacroW, pathCtl) & ~0x3Fu) | 0x20u | 0x10u | 0x04u);
+    /* Toggle HPF zero-gate per lpass-tx-macro.c */
+    wr32(g.txMacroW, sec2, rd32(g.txMacroW, sec2) & ~0x1u);
+    IOSleep(2);
+    wr32(g.txMacroW, sec2, (rd32(g.txMacroW, sec2) & ~0x3u) | 0x1u);
+    IOSleep(6);
+    /* +12 dB digital gain (0x0C) for clear MEMS voice level without clipping */
+    wr32(g.txMacroW, volCtl, 0x0Cu);
+    IOSleep(45);
+    /* Unmute DEC2 */
+    wr32(g.txMacroW, pathCtl, rd32(g.txMacroW, pathCtl) & ~0x10u);
+}
+
+int setupMicHardwareLocked(uint32_t dmicIdx) {
+    if (dmicIdx > 3u) dmicIdx = 0u;
+    if (g.micHwReady) {
+        if (dmicIdx != g.micDmicIdx) selectBoleroDmicLocked(dmicIdx);
+        return 0;
+    }
+    g.micStage = 1;
+    g.micErr = 0;
+
+    int rc = bootAdspLocked();
+    if (rc != 0) { g.micErr = rc; return rc; }
+
+    /* 1. Configure PM8150B DMIC_EN = LOW (active-low) & DMIC_SEL = HIGH */
+    g.micStage = 2;
+    g.micPmEnInfo  = configPm8150bGpioOut(J716F_PM8150B_DMIC_EN_PPID, false);
+    g.micPmSelInfo = configPm8150bGpioOut(J716F_PM8150B_DMIC_SEL_PPID, true);
+
+    /* 2. Q6AFE LPASS Core HW Votes (MACRO + DCODEC) — MUST succeed before touching 0x032x/0x033x MMIO! */
+    uint8_t pkt[128], rspBuf[256];
+    J716fAprMsg rsp = {};
+    uint32_t tok = 0u, plen = 0u;
+
+    g.micStage = 3;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_lpass_hw_vote(pkt, sizeof(pkt), tok, Q6_AFE_LPASS_HW_MACRO_BLOCK, "lpass");
+    rc = aprSendAndWait(pkt, plen, tok, Q6_AFE_CMDRSP_LPASS_HW_VOTE, &rsp, rspBuf, 1000u);
+    if (rc != 0) { g.micErr = rc; return rc; }
+    {
+        J716fAfeVoteRsp vr = {};
+        if (j716f_apr_decode_afe_vote_rsp(&rsp, &vr) == 0) g.micMacroVoteHandle = vr.client_handle;
+    }
+
+    g.micStage = 4;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_lpass_hw_vote(pkt, sizeof(pkt), tok, Q6_AFE_LPASS_HW_DCODEC_BLOCK, "lpass");
+    rc = aprSendAndWait(pkt, plen, tok, Q6_AFE_CMDRSP_LPASS_HW_VOTE, &rsp, rspBuf, 1000u);
+    if (rc != 0) { g.micErr = rc; return rc; }
+    {
+        J716fAfeVoteRsp vr = {};
+        if (j716f_apr_decode_afe_vote_rsp(&rsp, &vr) == 0) g.micDcodecVoteHandle = vr.client_handle;
+    }
+
+    /* 3. Q6AFE Bolero VA & TX core MCLKs (19.2 MHz, fallback 9.6 MHz if refused) */
+    g.micStage = 5;
+    static const uint32_t kBoleroClks[4] = {
+        Q6_AFE_CLK_ID_VA_CORE_MCLK,
+        Q6_AFE_CLK_ID_VA_CORE_2X_MCLK,
+        Q6_AFE_CLK_ID_TX_CORE_MCLK,
+        Q6_AFE_CLK_ID_TX_CORE_NPL_MCLK,
+    };
+    g.micClkMask = 0u;
+    for (unsigned i = 0; i < 4u; ++i) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, 0u, kBoleroClks[i], J716F_BOLERO_MCLK_HZ, 1u);
+        int crc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+        if (crc != 0) {
+            tok = ++g.aprTokenSeq;
+            plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, 0u, kBoleroClks[i], 9600000u, 1u);
+            crc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+            if (crc == 0) g.micClkMask |= (1u << (i + 4u));
+        } else {
+            g.micClkMask |= (1u << i);
+        }
+    }
+    /* TX_CORE_MCLK (bit 2/6) and VA_CORE_MCLK (bit 0/4) must be running */
+    if (!(g.micClkMask & 0x11u) || !(g.micClkMask & 0x44u)) {
+        g.micErr = -5;
+        return -5;
+    }
+
+    /* 4. Map LPI TLMM (0x033C0000), VA Macro (0x03370000), and TX Macro (0x03220000) */
+    g.micStage = 6;
+    if (!mapWindow(g.lpiTlmmW, J716F_LPASS_LPI_TLMM_PHYS, J716F_LPASS_LPI_TLMM_SIZE) ||
+        !mapWindow(g.vaMacroW, J716F_LPASS_VA_MACRO_PHYS, J716F_LPASS_VA_MACRO_SIZE) ||
+        !mapWindow(g.txMacroW, J716F_LPASS_TX_MACRO_PHYS, J716F_LPASS_TX_MACRO_SIZE)) {
+        g.micErr = -12;
+        return -12;
+    }
+
+    /* 5. Configure LPI TLMM DMIC01 (GPIO 6 CLK / 7 DATA) & DMIC23 (GPIO 8 CLK / 9 DATA)
+     *    func=1 (0x04), 8 mA (0xC0), CLK=output-high (OE 0x200, VAL 0x2), DATA=input (OE 0) */
+    g.micStage = 7;
+    wr32(g.lpiTlmmW, J716F_LPI_GPIO_DMIC01_CLK  * J716F_LPASS_LPI_STRIDE + 4u, 0x002u);
+    wr32(g.lpiTlmmW, J716F_LPI_GPIO_DMIC01_CLK  * J716F_LPASS_LPI_STRIDE + 0u, 0x2C4u);
+    wr32(g.lpiTlmmW, J716F_LPI_GPIO_DMIC01_DATA * J716F_LPASS_LPI_STRIDE + 0u, 0x0C4u);
+    wr32(g.lpiTlmmW, J716F_LPI_GPIO_DMIC23_CLK  * J716F_LPASS_LPI_STRIDE + 4u, 0x002u);
+    wr32(g.lpiTlmmW, J716F_LPI_GPIO_DMIC23_CLK  * J716F_LPASS_LPI_STRIDE + 0u, 0x2C4u);
+    wr32(g.lpiTlmmW, J716F_LPI_GPIO_DMIC23_DATA * J716F_LPASS_LPI_STRIDE + 0u, 0x0C4u);
+
+    /* 6. Enable Bolero VA macro fsgen + DMIC0 (DMIC0/1) & DMIC1 (DMIC2/3) 2.4 MHz clocks */
+    g.micStage = 8;
+    const uint32_t id0 = rd32(g.vaMacroW, 0x00C0u) & 0xFFu;
+    const uint32_t id1 = rd32(g.vaMacroW, 0x00C4u) & 0xFFu;
+    const uint32_t id2 = rd32(g.vaMacroW, 0x00C8u) & 0xFFu;
+    g.micVaCoreId = (id0 << 16) | (id1 << 8) | id2;
+
+    wr32(g.vaMacroW, 0x0000u, rd32(g.vaMacroW, 0x0000u) | 0x01u); /* MCLK_CONTROL_EN */
+    wr32(g.vaMacroW, 0x0004u, rd32(g.vaMacroW, 0x0004u) | 0x03u); /* FS_CNT EN | CLR */
+    wr32(g.vaMacroW, 0x0004u, (rd32(g.vaMacroW, 0x0004u) & ~0x02u) | 0x01u); /* release CLR */
+    wr32(g.vaMacroW, 0x0080u, rd32(g.vaMacroW, 0x0080u) | 0x02u); /* FS_BROADCAST_EN */
+    wr32(g.vaMacroW, 0x0094u, rd32(g.vaMacroW, 0x0094u) & ~(1u << 7)); /* clear RESET_ALL_DMICS */
+    const uint32_t dmicCtl = (J716F_BOLERO_DMIC_DIV_2P4M << 1) | 1u; /* DIV4 (2.4 MHz) + ENABLE */
+    wr32(g.vaMacroW, 0x0084u, (rd32(g.vaMacroW, 0x0084u) & ~0xFu) | dmicCtl); /* DMIC0/1 clk */
+    wr32(g.vaMacroW, 0x0088u, (rd32(g.vaMacroW, 0x0088u) & ~0xFu) | dmicCtl); /* DMIC2/3 clk */
+
+    /* 7. Enable Bolero TX macro MCLK + FS counter & select DMIC on DEC2 */
+    g.micStage = 9;
+    wr32(g.txMacroW, 0x0090u, rd32(g.txMacroW, 0x0090u) | 0x01u); /* FREQ_MCLK = 9.6 MHz */
+    wr32(g.txMacroW, 0x0000u, rd32(g.txMacroW, 0x0000u) | 0x01u); /* MCLK_CONTROL_EN */
+    wr32(g.txMacroW, 0x0004u, rd32(g.txMacroW, 0x0004u) | 0x01u); /* FS_CNT_EN */
+    selectBoleroDmicLocked(dmicIdx);
+
+    g.micHwReady = true;
+    g.micStage = 10;
+    IOLog("[J716F audio] Bolero DMIC%u ready (va=0x%06x clks=0x%x pm_en=0x%08x pm_sel=0x%08x)\n",
+          dmicIdx, g.micVaCoreId, g.micClkMask, g.micPmEnInfo, g.micPmSelInfo);
+    return 0;
+}
 
 uint64_t div128by64(uint64_t hi, uint64_t lo, uint64_t d) {
     if (d == 0ULL) return 0ULL;
@@ -1717,7 +2033,7 @@ uint64_t svcFramesNow() {
     return div128by64(dt >> 32, dt << 32, g.svcCtl->ticks_per_frame_q32);
 }
 
-void svcNotePeak(const int16_t *p, uint32_t count) {
+void svcNotePeak(const int16_t *p, uint32_t count, unsigned shift = 0u) {
     int32_t peak = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const int32_t v = p[i] < 0 ? -static_cast<int32_t>(p[i]) : static_cast<int32_t>(p[i]);
@@ -1725,8 +2041,24 @@ void svcNotePeak(const int16_t *p, uint32_t count) {
     }
     if (peak > 0x7FFF) peak = 0x7FFF;
     const uint32_t cur = static_cast<uint32_t>(j716f_audio_service_stats[7]);
-    if (static_cast<uint32_t>(peak) > (cur & 0xFFFFu)) {
-        j716f_audio_service_stats[7] = static_cast<int32_t>((cur & 0xFFFF0000u) | static_cast<uint32_t>(peak));
+    if (static_cast<uint32_t>(peak) > ((cur >> shift) & 0xFFFFu)) {
+        j716f_audio_service_stats[7] = static_cast<int32_t>(
+            (cur & ~(0xFFFFu << shift)) | (static_cast<uint32_t>(peak) << shift));
+    }
+}
+
+void svcSyncCapture() {
+    const int64_t gap = static_cast<int64_t>(svcFramesNow()) - static_cast<int64_t>(g.capPos);
+    if (g.capDone < 2u * kSvcInFlight) return;
+    if (g.capDone == 2u * kSvcInFlight) {
+        g.capBaseGap = gap;
+        return;
+    }
+    const int64_t drift = gap - g.capBaseGap;
+    if (drift > kSvcDriftLimit || drift < -kSvcDriftLimit) {
+        const int64_t next = static_cast<int64_t>(g.capPos) + drift;
+        g.capPos = (next > 0) ? static_cast<uint64_t>(next) : 0ULL;
+        ++g.capResyncs;
     }
 }
 
@@ -1881,7 +2213,7 @@ int svcOpenOutputLocked() {
     asmOpened = true;
 
     tok = ++g.aprTokenSeq;
-    plen = j716f_q6asm_build_mem_map(pkt, sizeof(pkt), tok, 1u, g.svcDspAddr, kSvcDmaBytes);
+    plen = j716f_q6asm_build_mem_map(pkt, sizeof(pkt), tok, 1u, g.svcDspAddr, kSvcOutDmaBytes);
     rc = aprSendAndWait(pkt, plen, tok, Q6_ASM_CMDRSP_SHARED_MEM_MAP, &rsp, rspBuf, 1000u);
     if (rc != 0) goto fail;
     {
@@ -2001,6 +2333,219 @@ void svcCloseOutputLocked() {
     ++g.svcStops;
 }
 
+/* ---- Stage D4: Q6ASM Session 2 continuous capture (TX_CODEC_DMA_TX_3 -> CoreAudio inRing) ---- */
+bool svcAskCapturePeriod(uint64_t n) {
+    if (!g.capRunning || !g.svcDmaVa || !g.aprCh || !g.capMemHandle) return false;
+    const uint32_t slot = static_cast<uint32_t>(n % kSvcSlots);
+    const uint32_t off = kSvcCapDmaOff + slot * kSvcCapBytes;
+    cacheRange(g.svcDmaVa + off, kSvcCapBytes, 1); /* clean+inval before DSP DMA write */
+
+    uint8_t pkt[128];
+    const uint32_t tok = static_cast<uint32_t>(n & 0xFFFFu);
+    const uint32_t plen = j716f_q6asm_build_read_v2(pkt, sizeof(pkt), tok, 2u, 1u,
+                                                    g.svcDspAddr + off, g.capMemHandle,
+                                                    kSvcCapBytes, static_cast<uint32_t>(n + 1u));
+    int wrc = QcomGlinkAgain;
+    const uint32_t t0 = nowMs();
+    while (nowMs() - t0 < 200u) {
+        if (g.glinkLock) IOLockLock(g.glinkLock);
+        wrc = qcom_glink_send(&g.glink, g.aprCh, pkt, plen);
+        if (g.glinkLock) IOLockUnlock(g.glinkLock);
+        if (wrc != QcomGlinkAgain) break;
+        IOSleep(1);
+    }
+    if (wrc != QcomGlinkOk) {
+        g.capLastErr = wrc;
+        return false;
+    }
+    ++g.glinkTx;
+    ++g.capInFlight;
+    return true;
+}
+
+int svcOpenInputLocked() {
+    if (g.capRunning) return 0;
+    if (!g.micHwReady) {
+        const int hrc = setupMicHardwareLocked(g.micDmicIdx);
+        if (hrc != 0) { g.capLastErr = hrc; return hrc; }
+    }
+    if (!g.svcDmaVa || !g.svcInRing || !g.svcCtl) return -12;
+
+    uint8_t pkt[128], rspBuf[256];
+    J716fAprMsg rsp = {};
+    uint32_t tok = 0u, plen = 0u;
+    int rc = 0;
+    bool afeStarted = false, admOpened = false, asmOpened = false;
+    uint16_t coppId = 0u;
+    uint32_t memHandle = 0u;
+
+    /* 1. Q6AFE: configure & start TX_CODEC_DMA_TX_3 (0xB037, mono 48 kHz S16, DEC2 bitmask) */
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_cdc_dma_cfg(pkt, sizeof(pkt), tok, Q6_AFE_PORT_TX_CODEC_DMA_TX_3,
+                                         J716F_AUDIO_SAMPLE_RATE, J716F_AUDIO_BITS,
+                                         J716F_AUDIO_IN_CHANNELS, 1u << J716F_BOLERO_DECIMATOR);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_START, Q6_AFE_PORT_TX_CODEC_DMA_TX_3);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    afeStarted = true;
+
+    /* 2. Q6ADM: open LIVE_REC COPP on TX_CODEC_DMA_TX_3 */
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_open_v5_path(pkt, sizeof(pkt), tok, Q6_AFE_PORT_TX_CODEC_DMA_TX_3,
+                                          Q6_ADM_PATH_LIVE_REC, J716F_AUDIO_IN_CHANNELS,
+                                          J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_ADM_CMDRSP_DEVICE_OPEN_V5, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    {
+        J716fAdmOpenRsp admRsp = {};
+        if (j716f_apr_decode_adm_open_rsp(&rsp, &admRsp) != 0 || admRsp.status != 0u) {
+            rc = admRsp.status ? -static_cast<int>(admRsp.status) : -71;
+            goto fail;
+        }
+        coppId = admRsp.copp_id;
+        admOpened = true;
+    }
+
+    /* 3. Q6ASM session 2: open read v3, map upper 32 KiB DMA half, set PCM enc cfg, route TX, run */
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_open_read_v3(pkt, sizeof(pkt), tok, 2u, 1u, J716F_AUDIO_BITS);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    asmOpened = true;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_mem_map(pkt, sizeof(pkt), tok, 2u, g.svcDspAddr + kSvcCapDmaOff, kSvcCapDmaBytes);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_ASM_CMDRSP_SHARED_MEM_MAP, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    {
+        J716fAsmMapRsp mapRsp = {};
+        if (j716f_apr_decode_asm_map_rsp(&rsp, &mapRsp) != 0 || mapRsp.mem_map_handle == 0u) {
+            rc = -71;
+            goto fail;
+        }
+        memHandle = mapRsp.mem_map_handle;
+    }
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_enc_cfg_pcm(pkt, sizeof(pkt), tok, 2u, 1u,
+                                         J716F_AUDIO_IN_CHANNELS, J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_matrix_map_dir(pkt, sizeof(pkt), tok, Q6_ADM_MATRIX_AUDIO_TX, 2u, coppId);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    drainReadDoneQueue();
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_run_v2(pkt, sizeof(pkt), tok, 2u, 1u);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    g.capCoppId = coppId;
+    g.capMemHandle = memHandle;
+    memset(g.svcInRing, 0, kSvcRingFrames * J716F_AUDIO_IN_CHANNELS * 2u);
+    g.capPos = svcFramesNow();
+    g.svcCtl->in_written = g.capPos;
+    g.svcCtl->in_frames = 0ULL;
+    g.capNext = 0ULL;
+    g.capDone = 0ULL;
+    g.capInFlight = 0u;
+    g.capRunning = true;
+    while (g.capInFlight < kSvcInFlight && svcAskCapturePeriod(g.capNext)) ++g.capNext;
+    __atomic_or_fetch(&g.svcCtl->state, J716fAudioInputRunning, __ATOMIC_ACQ_REL);
+    ++g.capStarts;
+    g.capLastErr = 0;
+    return 0;
+
+fail:
+    g.capLastErr = rc;
+    IOLog("[J716F audio] svcOpenInput failed rc=%d\n", rc);
+    if (asmOpened) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_close(pkt, sizeof(pkt), tok, 2u, 1u);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (memHandle) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_mem_unmap(pkt, sizeof(pkt), tok, 2u, memHandle);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (admOpened) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6adm_build_close_v5(pkt, sizeof(pkt), tok, Q6_AFE_PORT_TX_CODEC_DMA_TX_3, coppId);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (afeStarted) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_STOP, Q6_AFE_PORT_TX_CODEC_DMA_TX_3);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    return rc;
+}
+
+void svcCloseInputLocked() {
+    if (!g.capRunning) return;
+    g.capRunning = false;
+    __atomic_and_fetch(&g.svcCtl->state, ~J716fAudioInputRunning, __ATOMIC_ACQ_REL);
+
+    uint8_t pkt[128], rspBuf[256];
+    J716fAprMsg rsp = {};
+    uint32_t tok = ++g.aprTokenSeq;
+    uint32_t plen = j716f_q6asm_build_close(pkt, sizeof(pkt), tok, 2u, 1u);
+    (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+
+    if (g.capMemHandle) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_mem_unmap(pkt, sizeof(pkt), tok, 2u, g.capMemHandle);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+        g.capMemHandle = 0u;
+    }
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_close_v5(pkt, sizeof(pkt), tok, Q6_AFE_PORT_TX_CODEC_DMA_TX_3, g.capCoppId);
+    (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_STOP, Q6_AFE_PORT_TX_CODEC_DMA_TX_3);
+    (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    drainReadDoneQueue();
+    ++g.capStops;
+}
+
+void svcHandleReadDone(const J716fAsmReadDone &rd) {
+    if (g.capInFlight) --g.capInFlight;
+    if (!g.capRunning || !g.svcDmaVa || !g.svcInRing || !g.svcCtl) return;
+    if (rd.status == 0u) {
+        const uint64_t addr = (static_cast<uint64_t>(rd.buf_addr_msw) << 32) | rd.buf_addr_lsw;
+        const uint64_t base = g.svcDspAddr + kSvcCapDmaOff;
+        if (addr >= base && addr + kSvcCapBytes <= base + kSvcSlots * kSvcCapBytes) {
+            const uint32_t slot = static_cast<uint32_t>((addr - base) / kSvcCapBytes) % kSvcSlots;
+            uint8_t *slotVa = g.svcDmaVa + kSvcCapDmaOff + slot * kSvcCapBytes;
+            cacheRange(slotVa, kSvcCapBytes, 2); /* invalidate before reading DSP DMA data */
+            const uint32_t off = (rd.offset < kSvcCapBytes) ? (rd.offset & ~1u) : 0u;
+            const uint32_t avail = kSvcCapBytes - off;
+            const uint32_t bytes = (rd.total_size && rd.total_size <= avail) ? rd.total_size : avail;
+            const int16_t *src = reinterpret_cast<const int16_t *>(slotVa + off);
+            const uint32_t count = bytes / 2u;
+            svcSyncCapture();
+            const uint64_t t = g.capPos;
+            for (uint32_t i = 0; i < count; ++i) g.svcInRing[(t + i) % kSvcRingFrames] = src[i];
+            if (count) svcNotePeak(src, count, 16u);
+            g.capPos = t + count;
+            g.svcCtl->in_written = g.capPos;
+            ++g.capDone;
+            g.svcCtl->in_frames = g.svcCtl->in_frames + count;
+        }
+    }
+    while (g.capInFlight < kSvcInFlight && svcAskCapturePeriod(g.capNext)) ++g.capNext;
+}
+
 void audioServiceLoop(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "j716f-audio");
     for (;;) {
@@ -2023,6 +2568,16 @@ void audioServiceLoop(void *, wait_result_t) {
             }
         }
 
+        if ((want & J716fAudioInputRunning) && !g.capRunning && g.micHwReady) {
+            IOLockLock(g.opLock);
+            (void)svcOpenInputLocked();
+            IOLockUnlock(g.opLock);
+        } else if (!(want & J716fAudioInputRunning) && g.capRunning) {
+            IOLockLock(g.opLock);
+            svcCloseInputLocked();
+            IOLockUnlock(g.opLock);
+        }
+
         const uint32_t doneN = __atomic_exchange_n(&g.svcWriteDonePending, 0u, __ATOMIC_ACQ_REL);
         if (doneN && g.svcRunning) {
             for (uint32_t i = 0; i < doneN; ++i) {
@@ -2035,10 +2590,16 @@ void audioServiceLoop(void *, wait_result_t) {
             while (g.svcInFlight < kSvcInFlight && svcSubmitPeriod(g.svcNext)) ++g.svcNext;
         }
 
+        if (g.capRunning) {
+            J716fAsmReadDone rd = {};
+            while (popReadDone(&rd)) svcHandleReadDone(rd);
+        }
+
         uint64_t deadline = 0;
-        clock_interval_to_deadline(g.svcRunning ? 10u : 200u, kMillisecondScale, &deadline);
+        clock_interval_to_deadline((g.svcRunning || g.capRunning) ? 10u : 200u, kMillisecondScale, &deadline);
         IOLockLock(g.svcWakeLock);
-        if (__atomic_load_n(&g.svcWriteDonePending, __ATOMIC_ACQUIRE) == 0u) {
+        if (__atomic_load_n(&g.svcWriteDonePending, __ATOMIC_ACQUIRE) == 0u &&
+            (!g.capRunning || g.readDoneTail == g.readDoneHead)) {
             IOLockSleepDeadline(g.svcWakeLock, &g.svcWakeVar, deadline, THREAD_UNINT);
         }
         IOLockUnlock(g.svcWakeLock);
@@ -2132,6 +2693,11 @@ int startCoreAudioServiceLocked() {
         g.svcPublished = true;
     }
 
+    /* Stage D4: bring up Bolero DMIC0 hardware best-effort so CoreAudio input is ready */
+    if (setupMicHardwareLocked(0u) == 0) {
+        __atomic_or_fetch(&g.svcCtl->state, J716fAudioInputReady, __ATOMIC_ACQ_REL);
+    }
+
     __atomic_or_fetch(&g.svcCtl->state, J716fAudioOutputReady, __ATOMIC_ACQ_REL);
     __atomic_store_n(&g.svcServing, 1u, __ATOMIC_RELEASE);
 
@@ -2149,6 +2715,199 @@ int startCoreAudioServiceLocked() {
           g.svcGain, g.adspSmmuSlot, g.adspSmmuBank, static_cast<unsigned long long>(g.svcDspAddr));
     g.svcLastErr = 0;
     return 0;
+}
+
+/* ---- Stage D4 diagnostic: capture 2.0 s (200 x 10 ms) from DMIC[0..3] via COM9 audio.mic ---- */
+int captureMicTestLocked(uint32_t dmicIdx) {
+    if (g.capRunning) return -16; /* busy serving CoreAudio input */
+    g.micTestAsked = 0u;
+    g.micTestGot = 0u;
+    g.micTestBytes = 0u;
+    g.micTestPeak = 0;
+    g.micTestMean = 0;
+    g.micTestNz = 0u;
+    g.micTestMin = 32767;
+    g.micTestMax = -32768;
+
+    int rc = setupMicHardwareLocked(dmicIdx);
+    if (rc != 0) return rc;
+    if (!setupSvcSharedAndDmaLocked()) { g.micErr = -12; return -12; }
+
+    uint8_t pkt[128], rspBuf[256];
+    J716fAprMsg rsp = {};
+    uint32_t tok = 0u, plen = 0u;
+    bool afeStarted = false, admOpened = false, asmOpened = false;
+    uint16_t coppId = 0u;
+    uint32_t memHandle = 0u;
+
+    g.micStage = 11;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_cdc_dma_cfg(pkt, sizeof(pkt), tok, Q6_AFE_PORT_TX_CODEC_DMA_TX_3,
+                                         J716F_AUDIO_SAMPLE_RATE, J716F_AUDIO_BITS,
+                                         J716F_AUDIO_IN_CHANNELS, 1u << J716F_BOLERO_DECIMATOR);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+
+    g.micStage = 12;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_START, Q6_AFE_PORT_TX_CODEC_DMA_TX_3);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+    afeStarted = true;
+
+    g.micStage = 13;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_open_v5_path(pkt, sizeof(pkt), tok, Q6_AFE_PORT_TX_CODEC_DMA_TX_3,
+                                          Q6_ADM_PATH_LIVE_REC, J716F_AUDIO_IN_CHANNELS,
+                                          J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_ADM_CMDRSP_DEVICE_OPEN_V5, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+    {
+        J716fAdmOpenRsp admRsp = {};
+        if (j716f_apr_decode_adm_open_rsp(&rsp, &admRsp) != 0 || admRsp.status != 0u) {
+            rc = admRsp.status ? -static_cast<int>(admRsp.status) : -71;
+            goto cleanup;
+        }
+        coppId = admRsp.copp_id;
+        admOpened = true;
+    }
+
+    g.micStage = 14;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_open_read_v3(pkt, sizeof(pkt), tok, 2u, 1u, J716F_AUDIO_BITS);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+    asmOpened = true;
+
+    g.micStage = 15;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_mem_map(pkt, sizeof(pkt), tok, 2u, g.svcDspAddr + kSvcCapDmaOff, kSvcCapDmaBytes);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_ASM_CMDRSP_SHARED_MEM_MAP, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+    {
+        J716fAsmMapRsp mapRsp = {};
+        if (j716f_apr_decode_asm_map_rsp(&rsp, &mapRsp) != 0 || mapRsp.mem_map_handle == 0u) {
+            rc = -71;
+            goto cleanup;
+        }
+        memHandle = mapRsp.mem_map_handle;
+    }
+
+    g.micStage = 16;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_enc_cfg_pcm(pkt, sizeof(pkt), tok, 2u, 1u,
+                                         J716F_AUDIO_IN_CHANNELS, J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+
+    g.micStage = 17;
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_matrix_map_dir(pkt, sizeof(pkt), tok, Q6_ADM_MATRIX_AUDIO_TX, 2u, coppId);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+
+    g.micStage = 18;
+    drainReadDoneQueue();
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_run_v2(pkt, sizeof(pkt), tok, 2u, 1u);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto cleanup;
+
+    g.micStage = 19;
+    {
+        constexpr uint32_t kTotalPeriods = 200u; /* 2.0 s @ 10 ms/period */
+        auto askOne = [&](uint32_t n) -> bool {
+            const uint32_t slot = n % kSvcSlots;
+            const uint32_t off = kSvcCapDmaOff + slot * kSvcCapBytes;
+            cacheRange(g.svcDmaVa + off, kSvcCapBytes, 1);
+            const uint32_t rlen = j716f_q6asm_build_read_v2(pkt, sizeof(pkt), n, 2u, 1u,
+                                                            g.svcDspAddr + off, memHandle,
+                                                            kSvcCapBytes, n + 1u);
+            int wrc = QcomGlinkAgain;
+            const uint32_t t0 = nowMs();
+            while (nowMs() - t0 < 300u) {
+                if (g.glinkLock) IOLockLock(g.glinkLock);
+                wrc = qcom_glink_send(&g.glink, g.aprCh, pkt, rlen);
+                if (g.glinkLock) IOLockUnlock(g.glinkLock);
+                if (wrc != QcomGlinkAgain) break;
+                IOSleep(1);
+            }
+            if (wrc != QcomGlinkOk) return false;
+            ++g.glinkTx;
+            ++g.micTestAsked;
+            return true;
+        };
+
+        for (uint32_t i = 0; i < kSvcInFlight; ++i) {
+            if (!askOne(i)) { rc = -5; goto cleanup; }
+        }
+        uint64_t sumAbs = 0ULL, totalSamples = 0ULL;
+        const uint32_t tLoop = nowMs();
+        while (g.micTestGot < kTotalPeriods && (nowMs() - tLoop) < 4000u) {
+            J716fAsmReadDone rd = {};
+            if (!popReadDone(&rd)) {
+                IOSleep(2);
+                continue;
+            }
+            if (rd.status != 0u) { rc = -static_cast<int>(rd.status); break; }
+            const uint64_t addr = (static_cast<uint64_t>(rd.buf_addr_msw) << 32) | rd.buf_addr_lsw;
+            const uint64_t base = g.svcDspAddr + kSvcCapDmaOff;
+            if (addr >= base && addr + kSvcCapBytes <= base + kSvcSlots * kSvcCapBytes) {
+                const uint32_t slot = static_cast<uint32_t>((addr - base) / kSvcCapBytes) % kSvcSlots;
+                uint8_t *slotVa = g.svcDmaVa + kSvcCapDmaOff + slot * kSvcCapBytes;
+                cacheRange(slotVa, kSvcCapBytes, 2);
+                const uint32_t off = (rd.offset < kSvcCapBytes) ? (rd.offset & ~1u) : 0u;
+                const uint32_t avail = kSvcCapBytes - off;
+                const uint32_t bytes = (rd.total_size && rd.total_size <= avail) ? rd.total_size : avail;
+                const int16_t *pcm = reinterpret_cast<const int16_t *>(slotVa + off);
+                const uint32_t count = bytes / 2u;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const int16_t s = pcm[i];
+                    if (s < g.micTestMin) g.micTestMin = s;
+                    if (s > g.micTestMax) g.micTestMax = s;
+                    const int32_t a = s < 0 ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
+                    sumAbs += static_cast<uint64_t>(a);
+                    ++totalSamples;
+                    if (a > g.micTestPeak) g.micTestPeak = a;
+                    if (a != 0) ++g.micTestNz;
+                }
+                g.micTestBytes += bytes;
+            }
+            ++g.micTestGot;
+            if (g.micTestAsked < kTotalPeriods) (void)askOne(g.micTestAsked);
+        }
+        g.micTestMean = totalSamples ? static_cast<int32_t>(sumAbs / totalSamples) : 0;
+        if (rc == 0 && g.micTestGot < kTotalPeriods) rc = -110;
+    }
+    if (rc == 0) g.micStage = 20;
+
+cleanup:
+    if (rc != 0) {
+        IOLog("[J716F audio] mic test failed at stg=%d rc=%d\n", g.micStage, rc);
+    }
+    if (asmOpened) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_close(pkt, sizeof(pkt), tok, 2u, 1u);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (memHandle) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_mem_unmap(pkt, sizeof(pkt), tok, 2u, memHandle);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (admOpened) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6adm_build_close_v5(pkt, sizeof(pkt), tok, Q6_AFE_PORT_TX_CODEC_DMA_TX_3, coppId);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (afeStarted) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_STOP, Q6_AFE_PORT_TX_CODEC_DMA_TX_3);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    drainReadDoneQueue();
+    g.micErr = rc;
+    return rc;
 }
 
 void audioBootThread(void *arg, wait_result_t) {
@@ -2204,7 +2963,10 @@ int j716f_audio_request(uint32_t selector) {
         __atomic_and_fetch(&g.svcWant, ~J716fAudioOutputRunning, __ATOMIC_ACQ_REL);
         break;
     case J716fAudioStartInput:
+        __atomic_or_fetch(&g.svcWant, J716fAudioInputRunning, __ATOMIC_ACQ_REL);
+        break;
     case J716fAudioStopInput:
+        __atomic_and_fetch(&g.svcWant, ~J716fAudioInputRunning, __ATOMIC_ACQ_REL);
         break;
     default:
         return -1;
@@ -2273,14 +3035,26 @@ void j716f_adsp_snapshot(char *out, size_t cap) {
             g.svcStarts, g.svcStops, g.svcSentTotal, g.svcDoneTotal,
             g.svcCtl ? g.svcCtl->out_late : 0u, g.svcCtl ? g.svcCtl->out_holes : 0u,
             g.svcResyncs, g.svcLastErr);
-        if (diag && static_cast<size_t>(pos) + 160u < cap) {
+        if (diag && static_cast<size_t>(pos) + 180u < cap) {
             pos += snprintf(
                 out + pos, cap - static_cast<size_t>(pos),
-                "[usb] AUDIO_HAL: loads=%u vol=%u(%u) wr=%u peak=%u/%u clk=%u(rc=%d) unk=%u\r\n",
+                "[usb] AUDIO_HAL: loads=%u vol=%u(%u) wr=%u peak=%u/%u in_pk=%u in_miss=%u clk=%u(rc=%d) unk=%u\r\n",
                 diag->loads, diag->volume_milli, diag->volume_sets, diag->writes,
                 diag->mix_peak, static_cast<uint32_t>(j716f_audio_service_stats[7]) & 0xFFFFu,
-                diag->host_clock, diag->host_clock_result, diag->count);
+                (static_cast<uint32_t>(j716f_audio_service_stats[7]) >> 16) & 0xFFFFu,
+                diag->in_misses, diag->host_clock, diag->host_clock_result, diag->count);
         }
+    }
+    if ((g.micStage || g.micHwReady || g.capStarts) && static_cast<size_t>(pos) + 220u < cap) {
+        pos += snprintf(
+            out + pos, cap - static_cast<size_t>(pos),
+            "[usb] MIC: hw=%u stg=%d err=%d dmic=%u va=0x%06x clks=0x%x pm=(en=0x%08x,sel=0x%08x) test=(%u/%u %uB pk=%d mean=%d nz=%u rng=[%d,%d]) cap=(run=%u st=%u/%u per=%llu resync=%u err=%d)\r\n",
+            g.micHwReady ? 1u : 0u, g.micStage, g.micErr, g.micDmicIdx, g.micVaCoreId, g.micClkMask,
+            g.micPmEnInfo, g.micPmSelInfo,
+            g.micTestGot, g.micTestAsked, g.micTestBytes, g.micTestPeak, g.micTestMean, g.micTestNz,
+            g.micTestMin, g.micTestMax,
+            g.capRunning ? 1u : 0u, g.capStarts, g.capStops,
+            static_cast<unsigned long long>(g.capDone), g.capResyncs, g.capLastErr);
     }
     if (g.crashText[0] && static_cast<size_t>(pos) + 96u < cap) {
         snprintf(out + pos, cap - static_cast<size_t>(pos), "[usb] ADSP_CRASH: %s\r\n", g.crashText);
@@ -2323,6 +3097,14 @@ int j716f_audio_service_start_now(void) {
     ensureLocks();
     IOLockLock(g.opLock);
     const int rc = startCoreAudioServiceLocked();
+    IOLockUnlock(g.opLock);
+    return rc;
+}
+
+int j716f_audio_mic_test_now(uint32_t dmic_idx) {
+    ensureLocks();
+    IOLockLock(g.opLock);
+    const int rc = captureMicTestLocked(dmic_idx);
     IOLockUnlock(g.opLock);
     return rc;
 }

@@ -248,6 +248,71 @@ static void test_q6apr_codecs_and_tone(void) {
     len = j716f_q6asm_build_write_v2(pkt, sizeof(pkt), 0x305u, 1u, 1u, 0x90000000ULL, 0x55AAu, 16384u, 1u);
     assert(len == Q6_APR_HDR_BYTES + 32u);
 
+    /* 5b. Stage D4 capture builders: LPASS HW vote, CODEC_DMA_TX_3 cfg, ADM TX open/map, ASM READ_V2 */
+    len = j716f_q6afe_build_lpass_hw_vote(pkt, sizeof(pkt), 0x401u, Q6_AFE_LPASS_HW_MACRO_BLOCK, "lpass");
+    assert(len == Q6_APR_HDR_BYTES + 12u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.opcode == Q6_AFE_CMD_LPASS_HW_VOTE);
+
+    len = j716f_q6afe_build_lpass_hw_devote(pkt, sizeof(pkt), 0x402u, Q6_AFE_LPASS_HW_MACRO_BLOCK, 0x77u);
+    assert(len == Q6_APR_HDR_BYTES + 8u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.opcode == Q6_AFE_CMD_LPASS_HW_DEVOTE);
+
+    len = j716f_q6afe_build_cdc_dma_cfg(pkt, sizeof(pkt), 0x403u, Q6_AFE_PORT_TX_CODEC_DMA_TX_3,
+                                        48000u, 16u, 1u, 1u << J716F_BOLERO_DECIMATOR);
+    assert(len == Q6_APR_HDR_BYTES + 16u + 12u + 16u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.opcode == Q6_AFE_CMD_SET_PARAM_V2);
+
+    len = j716f_q6adm_build_open_v5_path(pkt, sizeof(pkt), 0x404u, Q6_AFE_PORT_TX_CODEC_DMA_TX_3,
+                                         Q6_ADM_PATH_LIVE_REC, 1u, 16u, 48000u);
+    assert(len == Q6_APR_HDR_BYTES + 28u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.payload[20] == Q6_PCM_CHANNEL_FC);
+
+    len = j716f_q6adm_build_matrix_map_dir(pkt, sizeof(pkt), 0x405u, Q6_ADM_MATRIX_AUDIO_TX, 2u, 0x0009u);
+    assert(len == Q6_APR_HDR_BYTES + 16u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.payload[0] == Q6_ADM_MATRIX_AUDIO_TX);
+
+    len = j716f_q6asm_build_open_read_v3(pkt, sizeof(pkt), 0x406u, 2u, 1u, 16u);
+    assert(len == Q6_APR_HDR_BYTES + 20u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.dest_port == 0x0201u && msg.opcode == Q6_ASM_STREAM_CMD_OPEN_READ_V3);
+
+    len = j716f_q6asm_build_enc_cfg_pcm(pkt, sizeof(pkt), 0x407u, 2u, 1u, 1u, 16u, 48000u);
+    assert(len == Q6_APR_HDR_BYTES + 36u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.opcode == Q6_ASM_STREAM_CMD_SET_ENCDEC_PARAM);
+
+    len = j716f_q6asm_build_read_v2(pkt, sizeof(pkt), 0x408u, 2u, 1u, 0x190008000ULL, 0x55BBu, 960u, 7u);
+    assert(len == Q6_APR_HDR_BYTES + 20u);
+    assert(j716f_apr_parse(pkt, len, &msg) == 0 && msg.opcode == Q6_ASM_DATA_CMD_READ_V2);
+
+    /* Decode synthetic READ_DONE_V2 & AFE HW vote response */
+    uint8_t rd_rsp[64];
+    memset(rd_rsp, 0, sizeof(rd_rsp));
+    put16(rd_rsp + 0, Q6_APR_HDR_FIELD(Q6_APR_MSG_TYPE_EVENT, 5u, 0u));
+    put16(rd_rsp + 2, 64u);
+    rd_rsp[4] = Q6_APR_SVC_ASM;
+    rd_rsp[5] = Q6_APR_DOMAIN_ADSP;
+    put32(rd_rsp + 12, 7u);
+    put32(rd_rsp + 16, Q6_ASM_DATA_EVENT_READ_DONE_V2);
+    put32(rd_rsp + 20, 0u);          /* status */
+    put32(rd_rsp + 24, 0x90008000u); /* lsw */
+    put32(rd_rsp + 28, 1u);          /* msw */
+    put32(rd_rsp + 32, 0x55BBu);     /* handle */
+    put32(rd_rsp + 36, 960u);        /* total_size */
+    put32(rd_rsp + 40, 0u);          /* offset */
+    put32(rd_rsp + 56, 480u);        /* num_frames */
+    put32(rd_rsp + 60, 7u);          /* seq_id */
+    assert(j716f_apr_parse(rd_rsp, 64u, &msg) == 0);
+    J716fAsmReadDone rdone;
+    assert(j716f_apr_decode_asm_read_done(&msg, &rdone) == 0);
+    assert(rdone.status == 0u && rdone.buf_addr_lsw == 0x90008000u && rdone.buf_addr_msw == 1u &&
+           rdone.total_size == 960u && rdone.seq_id == 7u);
+
+    put16(rd_rsp + 2, 24u);
+    put32(rd_rsp + 16, Q6_AFE_CMDRSP_LPASS_HW_VOTE);
+    put32(rd_rsp + 20, 0x1234u);
+    assert(j716f_apr_parse(rd_rsp, 24u, &msg) == 0);
+    J716fAfeVoteRsp vrsp = {0u};
+    assert(j716f_apr_decode_afe_vote_rsp(&msg, &vrsp) == 0 && vrsp.client_handle == 0x1234u);
+
     /* 6. Decode synthetic responses */
     uint8_t rsp[36];
     memset(rsp, 0, sizeof(rsp));

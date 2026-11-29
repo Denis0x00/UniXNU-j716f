@@ -88,6 +88,26 @@ int j716f_apr_decode_asm_write_done(const J716fAprMsg *msg, J716fAsmWriteDone *o
     return 0;
 }
 
+int j716f_apr_decode_asm_read_done(const J716fAprMsg *msg, J716fAsmReadDone *out) {
+    if (!msg || !out || msg->opcode != Q6_ASM_DATA_EVENT_READ_DONE_V2 || msg->payload_size < 24u) return -1;
+    memset(out, 0, sizeof(*out));
+    out->status         = get32(msg->payload + 0);
+    out->buf_addr_lsw   = get32(msg->payload + 4);
+    out->buf_addr_msw   = get32(msg->payload + 8);
+    out->mem_map_handle = get32(msg->payload + 12);
+    out->total_size     = get32(msg->payload + 16);
+    out->offset         = get32(msg->payload + 20);
+    if (msg->payload_size >= 40u) out->num_frames = get32(msg->payload + 36);
+    if (msg->payload_size >= 44u) out->seq_id     = get32(msg->payload + 40);
+    return 0;
+}
+
+int j716f_apr_decode_afe_vote_rsp(const J716fAprMsg *msg, J716fAfeVoteRsp *out) {
+    if (!msg || !out || msg->opcode != Q6_AFE_CMDRSP_LPASS_HW_VOTE || msg->payload_size < 4u) return -1;
+    out->client_handle = get32(msg->payload + 0);
+    return 0;
+}
+
 /* Helper: AFE_PORT_CMD_SET_PARAM_V2 inline payload (16B cmd + 12B param_data + param_bytes) */
 static uint32_t build_afe_set_param_v2(uint8_t *dst, size_t cap, uint32_t token,
                                        uint16_t port_id, uint32_t module_id, uint32_t param_id,
@@ -173,6 +193,50 @@ uint32_t j716f_q6afe_build_i2s_cfg(uint8_t *dst, size_t cap, uint32_t token,
                                   cfg, (uint16_t)sizeof(cfg));
 }
 
+uint32_t j716f_q6afe_build_cdc_dma_cfg(uint8_t *dst, size_t cap, uint32_t token,
+                                       uint16_t port_id, uint32_t sample_rate, uint16_t bit_width,
+                                       uint16_t num_channels, uint16_t active_ch_mask) {
+    /* struct afe_param_id_cdc_dma_cfg (16 bytes) */
+    uint8_t cfg[16];
+    put32(cfg + 0, 1u); /* AFE_API_VERSION_CODEC_DMA_CONFIG */
+    put32(cfg + 4, sample_rate);
+    put16(cfg + 8, bit_width);
+    put16(cfg + 10, 0u); /* AFE_LINEAR_PCM_DATA */
+    put16(cfg + 12, num_channels);
+    put16(cfg + 14, active_ch_mask ? active_ch_mask : (uint16_t)((1u << num_channels) - 1u));
+    return build_afe_set_param_v2(dst, cap, token, port_id,
+                                  Q6_AFE_MODULE_AUDIO_DEV_IF, Q6_AFE_PARAM_CODEC_DMA_CONFIG,
+                                  cfg, (uint16_t)sizeof(cfg));
+}
+
+uint32_t j716f_q6afe_build_lpass_hw_vote(uint8_t *dst, size_t cap, uint32_t token,
+                                         uint32_t hw_block_id, const char *client_name) {
+    /* struct afe_cmd_remote_lpass_core_hw_vote_request (12 bytes) */
+    const uint32_t total = Q6_APR_HDR_BYTES + 12u;
+    if (!dst || cap < total) return 0u;
+    memset(dst, 0, total);
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_AFE, 0u, 0u, token, Q6_AFE_CMD_LPASS_HW_VOTE);
+    uint8_t *p = dst + Q6_APR_HDR_BYTES;
+    put32(p + 0, hw_block_id);
+    if (client_name) {
+        for (unsigned i = 0; i < 7u && client_name[i]; ++i) p[4u + i] = (uint8_t)client_name[i];
+    }
+    return total;
+}
+
+uint32_t j716f_q6afe_build_lpass_hw_devote(uint8_t *dst, size_t cap, uint32_t token,
+                                           uint32_t hw_block_id, uint32_t client_handle) {
+    /* struct afe_cmd_remote_lpass_core_hw_devote_request (8 bytes) */
+    const uint32_t total = Q6_APR_HDR_BYTES + 8u;
+    if (!dst || cap < total) return 0u;
+    memset(dst, 0, total);
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_AFE, 0u, 0u, token, Q6_AFE_CMD_LPASS_HW_DEVOTE);
+    uint8_t *p = dst + Q6_APR_HDR_BYTES;
+    put32(p + 0, hw_block_id);
+    put32(p + 4, client_handle);
+    return total;
+}
+
 uint32_t j716f_q6afe_build_port_cmd(uint8_t *dst, size_t cap, uint32_t token,
                                     uint32_t opcode, uint16_t port_id) {
     const uint32_t total = Q6_APR_HDR_BYTES + 4u;
@@ -184,9 +248,9 @@ uint32_t j716f_q6afe_build_port_cmd(uint8_t *dst, size_t cap, uint32_t token,
     return total;
 }
 
-uint32_t j716f_q6adm_build_open_v5(uint8_t *dst, size_t cap, uint32_t token,
-                                   uint16_t port_id, uint16_t channels,
-                                   uint16_t bit_width, uint32_t sample_rate) {
+uint32_t j716f_q6adm_build_open_v5_path(uint8_t *dst, size_t cap, uint32_t token,
+                                        uint16_t port_id, uint16_t path, uint16_t channels,
+                                        uint16_t bit_width, uint32_t sample_rate) {
     /* struct q6adm_cmd_device_open_v5 (28 bytes) */
     const uint32_t total = Q6_APR_HDR_BYTES + 28u;
     if (!dst || cap < total) return 0u;
@@ -195,20 +259,31 @@ uint32_t j716f_q6adm_build_open_v5(uint8_t *dst, size_t cap, uint32_t token,
                   token, Q6_ADM_CMD_DEVICE_OPEN_V5);
     uint8_t *p = dst + Q6_APR_HDR_BYTES;
     put16(p + 0, 0u); /* ADM_LEGACY_DEVICE_SESSION */
-    put16(p + 2, Q6_ADM_PATH_PLAYBACK);
+    put16(p + 2, path);
     put16(p + 4, port_id);
     put16(p + 6, 0xFFFFu); /* unused endpoint_id_2 */
     put32(p + 8, Q6_ADM_NULL_COPP_TOPOLOGY);
     put16(p + 12, channels);
     put16(p + 14, bit_width);
     put32(p + 16, sample_rate);
-    p[20] = Q6_PCM_CHANNEL_FL;
-    p[21] = (channels >= 2u) ? Q6_PCM_CHANNEL_FR : 0u;
+    if (channels == 1u) {
+        p[20] = Q6_PCM_CHANNEL_FC;
+    } else {
+        p[20] = Q6_PCM_CHANNEL_FL;
+        p[21] = Q6_PCM_CHANNEL_FR;
+    }
     return total;
 }
 
-uint32_t j716f_q6adm_build_matrix_map(uint8_t *dst, size_t cap, uint32_t token,
-                                      uint16_t session_id, uint16_t copp_id) {
+uint32_t j716f_q6adm_build_open_v5(uint8_t *dst, size_t cap, uint32_t token,
+                                   uint16_t port_id, uint16_t channels,
+                                   uint16_t bit_width, uint32_t sample_rate) {
+    return j716f_q6adm_build_open_v5_path(dst, cap, token, port_id, Q6_ADM_PATH_PLAYBACK,
+                                          channels, bit_width, sample_rate);
+}
+
+uint32_t j716f_q6adm_build_matrix_map_dir(uint8_t *dst, size_t cap, uint32_t token,
+                                          uint32_t matrix_id, uint16_t session_id, uint16_t copp_id) {
     /* route(8B) + node(4B) + copps_list padded to 32-bit (4B) = 16 bytes */
     const uint32_t total = Q6_APR_HDR_BYTES + 16u;
     if (!dst || cap < total) return 0u;
@@ -216,13 +291,18 @@ uint32_t j716f_q6adm_build_matrix_map(uint8_t *dst, size_t cap, uint32_t token,
     write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ADM, 0u, 0u,
                   token, Q6_ADM_CMD_MATRIX_MAP_ROUTINGS_V5);
     uint8_t *p = dst + Q6_APR_HDR_BYTES;
-    put32(p + 0, Q6_ADM_MATRIX_AUDIO_RX);
+    put32(p + 0, matrix_id);
     put32(p + 4, 1u); /* num_sessions */
     put16(p + 8, session_id);
     put16(p + 10, 1u); /* num_copps */
     put16(p + 12, copp_id);
     put16(p + 14, 0u); /* 32-bit alignment padding */
     return total;
+}
+
+uint32_t j716f_q6adm_build_matrix_map(uint8_t *dst, size_t cap, uint32_t token,
+                                      uint16_t session_id, uint16_t copp_id) {
+    return j716f_q6adm_build_matrix_map_dir(dst, cap, token, Q6_ADM_MATRIX_AUDIO_RX, session_id, copp_id);
 }
 
 uint32_t j716f_q6adm_build_close_v5(uint8_t *dst, size_t cap, uint32_t token,
@@ -248,8 +328,27 @@ uint32_t j716f_q6asm_build_open_write_v3(uint8_t *dst, size_t cap, uint32_t toke
     put32(p + 0, 0u); /* mode_flags: legacy stream session */
     put16(p + 4, 0u); /* sink_endpointype: ASM_END_POINT_DEVICE_MATRIX */
     put16(p + 6, bits);
-    put32(p + 8, 0x00010C68u); /* ASM_NULL_POPP_TOPOLOGY */
+    put32(p + 8, Q6_ASM_NULL_POPP_TOPOLOGY);
     put32(p + 12, Q6_ASM_MEDIA_FMT_PCM_V2);
+    return total;
+}
+
+uint32_t j716f_q6asm_build_open_read_v3(uint8_t *dst, size_t cap, uint32_t token,
+                                        uint8_t session_id, uint8_t stream_id, uint16_t bits) {
+    /* struct asm_stream_cmd_open_read_v3 (20 bytes) */
+    const uint32_t total = Q6_APR_HDR_BYTES + 20u;
+    if (!dst || cap < total) return 0u;
+    memset(dst, 0, total);
+    const uint16_t port = j716f_q6asm_port(session_id, stream_id);
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ASM, port, port,
+                  token, Q6_ASM_STREAM_CMD_OPEN_READ_V3);
+    uint8_t *p = dst + Q6_APR_HDR_BYTES;
+    put32(p + 0, 0u); /* mode_flags: ASM_LEGACY_STREAM_SESSION << 29 */
+    put32(p + 4, 0u); /* src_endpointype: ASM_END_POINT_DEVICE_MATRIX */
+    put32(p + 8, Q6_ASM_NULL_POPP_TOPOLOGY);
+    put32(p + 12, Q6_ASM_MEDIA_FMT_PCM_V2);
+    put16(p + 16, bits);
+    put16(p + 18, 0u);
     return total;
 }
 
@@ -306,6 +405,35 @@ uint32_t j716f_q6asm_build_media_fmt_pcm(uint8_t *dst, size_t cap, uint32_t toke
     return total;
 }
 
+uint32_t j716f_q6asm_build_enc_cfg_pcm(uint8_t *dst, size_t cap, uint32_t token,
+                                       uint8_t session_id, uint8_t stream_id,
+                                       uint16_t channels, uint16_t bits, uint32_t sample_rate) {
+    /* struct asm_multi_channel_pcm_enc_cfg_v2: encdec(8) + encblk(8) + pcm(20) = 36 bytes */
+    const uint32_t total = Q6_APR_HDR_BYTES + 36u;
+    if (!dst || cap < total) return 0u;
+    memset(dst, 0, total);
+    const uint16_t port = j716f_q6asm_port(session_id, stream_id);
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ASM, port, port,
+                  token, Q6_ASM_STREAM_CMD_SET_ENCDEC_PARAM);
+    uint8_t *p = dst + Q6_APR_HDR_BYTES;
+    put32(p + 0, Q6_ASM_PARAM_ENC_CFG_BLK_V2);
+    put32(p + 4, 28u); /* sizeof(encblk) + 20 */
+    put32(p + 8, 0u);  /* frames_per_buf */
+    put32(p + 12, 20u); /* enc_cfg_blk_size */
+    put16(p + 16, channels);
+    put16(p + 18, bits);
+    put32(p + 20, sample_rate);
+    put16(p + 24, 1u); /* is_signed */
+    put16(p + 26, 0u);
+    if (channels == 1u) {
+        p[28] = Q6_PCM_CHANNEL_FC;
+    } else {
+        p[28] = Q6_PCM_CHANNEL_FL;
+        p[29] = Q6_PCM_CHANNEL_FR;
+    }
+    return total;
+}
+
 uint32_t j716f_q6asm_build_run_v2(uint8_t *dst, size_t cap, uint32_t token,
                                   uint8_t session_id, uint8_t stream_id) {
     /* struct asm_session_cmd_run_v2 (12 bytes): flags=0 (immediate), time=0 */
@@ -338,6 +466,26 @@ uint32_t j716f_q6asm_build_write_v2(uint8_t *dst, size_t cap, uint32_t token,
     put32(p + 20, 0u); /* timestamp_lsw */
     put32(p + 24, 0u); /* timestamp_msw */
     put32(p + 28, 0u); /* flags: no timestamp */
+    return total;
+}
+
+uint32_t j716f_q6asm_build_read_v2(uint8_t *dst, size_t cap, uint32_t token,
+                                   uint8_t session_id, uint8_t stream_id,
+                                   uint64_t phys_addr, uint32_t mem_map_handle,
+                                   uint32_t buf_bytes, uint32_t seq_id) {
+    /* struct asm_data_cmd_read_v2 (20 bytes) */
+    const uint32_t total = Q6_APR_HDR_BYTES + 20u;
+    if (!dst || cap < total) return 0u;
+    memset(dst, 0, total);
+    const uint16_t port = j716f_q6asm_port(session_id, stream_id);
+    write_apr_hdr(dst, (uint16_t)total, Q6_APR_SVC_ASM, port, port,
+                  token, Q6_ASM_DATA_CMD_READ_V2);
+    uint8_t *p = dst + Q6_APR_HDR_BYTES;
+    put32(p + 0, (uint32_t)(phys_addr & 0xFFFFFFFFu));
+    put32(p + 4, (uint32_t)(phys_addr >> 32));
+    put32(p + 8, mem_map_handle);
+    put32(p + 12, buf_bytes);
+    put32(p + 16, seq_id);
     return total;
 }
 

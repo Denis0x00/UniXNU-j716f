@@ -141,6 +141,38 @@ extern "C" {
 #define J716F_AUDIO_BITS               16u
 #define J716F_AUDIO_BCLK_HZ            (J716F_AUDIO_SAMPLE_RATE * J716F_AUDIO_CHANNELS * J716F_AUDIO_BITS) /* 1,536,000 Hz */
 
+/* ---- Stage D4: SM8250 Bolero VA/TX Macro + LPI TLMM + PM8150B DMIC Switches ----
+ * Verified against TB-J716F stock DTB (lpi_pinctrl@33c0000, va-macro@3370000,
+ * tx-macro@3220000, sound/qcom,msm-dmic-{sel,en}-gpio) and stock mixer_paths_mtp.xml:
+ *   - Built-in mics are direct Digital MEMS Microphones (DMIC0 / DMIC2), no WCD938x.
+ *   - speaker-mic  (dmic1): DMIC_EN=LOW, DMIC_SEL=HIGH, TX_AIF1_CAP DEC2 <- DMIC0 (LPI GPIO 6/7)
+ *   - handset-mic  (dmic2): DMIC_EN=LOW, DMIC_SEL=HIGH, TX_AIF1_CAP DEC2 <- DMIC2 (LPI GPIO 8/9)
+ *   - LPASS MMIO MUST ONLY be accessed after Q6AFE REMOTE_LPASS_CORE_HW_VOTE (MACRO + DCODEC). */
+#define J716F_LPASS_TX_MACRO_PHYS      0x03220000ULL
+#define J716F_LPASS_TX_MACRO_SIZE      0x00001000u
+#define J716F_LPASS_VA_MACRO_PHYS      0x03370000ULL
+#define J716F_LPASS_VA_MACRO_SIZE      0x00001000u
+#define J716F_LPASS_LPI_TLMM_PHYS      0x033C0000ULL
+#define J716F_LPASS_LPI_TLMM_SIZE      0x0000E000u /* 14 LPI GPIOs x 0x1000 */
+#define J716F_LPASS_LPI_STRIDE         0x00001000u
+
+#define J716F_LPI_GPIO_DMIC01_CLK      6u
+#define J716F_LPI_GPIO_DMIC01_DATA     7u
+#define J716F_LPI_GPIO_DMIC23_CLK      8u
+#define J716F_LPI_GPIO_DMIC23_DATA     9u
+
+#define J716F_BOLERO_MCLK_HZ           19200000u /* 2x 9.6 MHz core MCLK */
+#define J716F_BOLERO_DECIMATOR         2u        /* TX_DEC2 (stock mixer_paths_mtp.xml) */
+#define J716F_BOLERO_DMIC_DIV_2P4M     2u        /* 9.6 MHz / 4 = 2.4 MHz (stock tx-dmic-sample-rate) */
+
+/* PM8150B SPMI GPIOs (USID 2, pinctrl@c000): GPIO 1 = DMIC_SEL (0x2C0), GPIO 12 = DMIC_EN (0x2CB) */
+#define J716F_AUDIO_SPMI_CORE_PHYS     0x0C440000ULL
+#define J716F_AUDIO_SPMI_CHNLS_PHYS    0x0C600000ULL
+#define J716F_AUDIO_SPMI_OBSRVR_PHYS   0x0E600000ULL
+#define J716F_AUDIO_SPMI_CNFG_PHYS     0x0C40A000ULL
+#define J716F_PM8150B_DMIC_SEL_PPID    0x2C0u /* PM8150B GPIO 1 (active-high select) */
+#define J716F_PM8150B_DMIC_EN_PPID     0x2CBu /* PM8150B GPIO 12 (active-low enable) */
+
 /* Audio APR service channel over GLINK */
 #define J716F_ADSP_APR_CHANNEL         "apr_audio_svc"
 
