@@ -132,6 +132,7 @@ findings = [
   "Menu entry, volume/power key navigation, clean rendering, Advanced Logger QR export, and 80 MiB initrd ReadyToBoot CRC32 checks passed in staged hardware trials.",
   "Enabled all 8 Kryo 585 cores (cpu0..cpu7) in dts/j716f.dts and verified r38 SILICIUM_UEFI.fd handoff through 8-core SMP iPadOS 17.7.11 SpringBoard desktop with wallpaper.",
   "Added /arm-io/bluetooth (device_type=bluetooth, transport-encoding=1, transport-speed=3200000) and /arm-io/wlan ADT nodes to dts/j716f.dts for iPadOS 17 Bluetooth/Wi-Fi daemon matching.",
+  "Hardware-verified Android boot image header v0 (header_version = 0, appended DTB, 84,987,904 B) on live TB-J716F without 0002-bootimg-support-header-version-2.patch, and stopped exporting the system-register timer node from socs/sm8250/dts/sm8250.dtsi.",
 ]
 completion = [
   "SILICIUM_UEFI.fd builds cleanly against upstream UniXNU/UniXNU in CI and reliably hands off to DarwinBoot and XNU.",
@@ -175,6 +176,7 @@ findings = [
   "CPU0 bring-up passed MMU enable, arm_init, PE_init_iokit, machine_lockdown, StartIOKitMatching, bsd_init, sysctl_mib_init, and IOKitBSDInit checkpoints.",
   "GIC phandle / AAPL,phandle alignment resolved the early IODTGetICellCounts data abort.",
   "Hardware-verified 8-core SMP + Edge scheduler + SM8250-AC EPSS CPUfreq boot_b image (e04afbfd..., log 894661e1...): cut early launchd boot time ~2.3x (sysstatuscheck 3.10B -> 1.37B ticks) and delivered responsive interactive SpringBoard desktop with wallpaper.",
+  "Aligned socs/sm8250/dts/sm8250.dtsi with upstream sm8550.dtsi by keeping the system-register ARM generic timer unexported (status = disabled, no unixnu,adt-name), eliminating the FindPHandle / AAPL,phandle core patch dependency and hardware-verified on live TB-J716F.",
 ]
 completion = [
   "All 8 Kryo 585 cores (4E + 4P) and Edge cluster scheduling boot stably into iPadOS 17.7.11 desktop.",
