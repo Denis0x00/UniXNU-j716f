@@ -171,7 +171,7 @@ def default_phase4b_kernel_args(
     smooth: bool = False,
     data_persist: int = 0,
     data_reset: bool = False,
-    owner_staged_apps: bool = True,
+    owner_staged_apps: bool = False,
 ) -> list[str]:
     """Build standard TB-J716F Stage 7+ Phase 4b kernel boot arguments."""
     if data_persist not in (0, 1, 2):
@@ -366,9 +366,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Include data-reset=1 when --data-persist is 1 or 2 (re-initializes persistent Data overlay)",
     )
     parser.add_argument(
+        "--owner-staged-apps",
+        action="store_true",
+        help="Opt-in owner-staged-apps=1 (/Applications read-only bindfs union of OS staged_system_apps; off by default so apps remain removable)",
+    )
+    parser.add_argument(
         "--no-owner-staged-apps",
         action="store_true",
-        help="Omit owner-staged-apps=1 (/Applications read-only bindfs union of OS staged_system_apps)",
+        help="Omit owner-staged-apps=1 (default; kept for CLI compatibility)",
     )
     parser.add_argument(
         "--persistent-adt",
@@ -453,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
         smooth=args.smooth,
         data_persist=args.data_persist,
         data_reset=args.data_reset,
-        owner_staged_apps=not args.no_owner_staged_apps,
+        owner_staged_apps=args.owner_staged_apps and not args.no_owner_staged_apps,
     )
 
     env = dict(os.environ)

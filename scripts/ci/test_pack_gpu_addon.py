@@ -99,7 +99,7 @@ class PackGpuAddonTests(unittest.TestCase):
         default_args = PACK.default_phase4b_kernel_args()
         self.assertIn("data-reset=1", default_args)
         self.assertIn("data-fua=1", default_args)
-        self.assertIn("owner-staged-apps=1", default_args)
+        self.assertNotIn("owner-staged-apps=1", default_args)
         self.assertNotIn("fb-gpu=1", default_args)
         self.assertNotIn("data-persist=2", default_args)
 
@@ -107,17 +107,17 @@ class PackGpuAddonTests(unittest.TestCase):
             ["custom=1"], fb_gpu=True, data_persist=2, data_reset=False
         )
         self.assertIn("data-persist=2", persist_args)
-        self.assertIn("owner-staged-apps=1", persist_args)
+        self.assertNotIn("owner-staged-apps=1", persist_args)
         self.assertIn("fb-gpu=1", persist_args)
         self.assertIn("custom=1", persist_args)
         self.assertNotIn("data-reset=1", persist_args)
 
         reset_args = PACK.default_phase4b_kernel_args(
-            data_persist=2, data_reset=True, owner_staged_apps=False
+            data_persist=2, data_reset=True, owner_staged_apps=True
         )
         self.assertIn("data-persist=2", reset_args)
         self.assertIn("data-reset=1", reset_args)
-        self.assertNotIn("owner-staged-apps=1", reset_args)
+        self.assertIn("owner-staged-apps=1", reset_args)
 
         smooth_args = PACK.default_phase4b_kernel_args(fb_gpu=True, smooth=True, data_persist=2)
         self.assertEqual(smooth_args.count("fb-gpu=1"), 1)
@@ -179,6 +179,8 @@ class PackGpuAddonTests(unittest.TestCase):
         self.assertEqual(PACK.parse_args(base + ["--menu-timeout", "-1"]).menu_timeout, -1)
         self.assertFalse(PACK.parse_args(base).persistent_adt)
         self.assertTrue(PACK.parse_args(base + ["--persistent-adt"]).persistent_adt)
+        self.assertFalse(PACK.parse_args(base).owner_staged_apps)
+        self.assertTrue(PACK.parse_args(base + ["--owner-staged-apps"]).owner_staged_apps)
         self.assertFalse(PACK.parse_args(base).no_owner_staged_apps)
         self.assertTrue(PACK.parse_args(base + ["--no-owner-staged-apps"]).no_owner_staged_apps)
 

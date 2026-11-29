@@ -721,6 +721,7 @@ findings = [
   "Extended scripts/pack-j716f-wifi-overlay.py and scripts/ci/test_pack_wifi_overlay.py to bundle signed iOS 17 Bluetooth userland overlays (QcaBTType0.dylib, patched 21H461 bluetoothd, BlueTool), override com.apple.BlueTool in launchd.plist, and append all CDHashes into trust.json.",
   "Updated scripts/pack-j716f-gpu-addon.py and scripts/ci/test_pack_gpu_addon.py (48/48 Python tests passing) to emit upstream data-persist=1/2 and owner-staged-apps=1 (opt-out --no-owner-staged-apps, opt-in --persistent-adt) for 25 GiB persistent UFS Data and full built-in apps boot images.",
   "Updated scripts/pack-j716f-gpu-addon.py to emit vm_compressor=4 and vm_max_num_swap_files=8 alongside data-persist=2 (hardware-verified active 128 MiB swapfile with 5.01 GiB RAM and zero respawn storm on TB-J716F).",
+  "Disabled owner-staged-apps=1 by default in scripts/pack-j716f-gpu-addon.py (now opt-in via --owner-staged-apps) so /Applications is no longer read-only union-mounted and unused built-in apps can be removed normally.",
 ]
 completion = [
   "Reproducible single-command ./unixnu release packaging with verified boot.img and Data seed.",
