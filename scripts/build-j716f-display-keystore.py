@@ -737,6 +737,7 @@ def main() -> None:
     )
     audio_c_srcs = [audio_dir / n for n in audio_c_names]
     audio_probe_src = audio_dir / 'J716fAdspProbe.cpp'
+    audio_service_src = audio_dir / 'J716fAudioService.cpp'
 
     for src in (
         legacy_src,
@@ -1023,6 +1024,7 @@ def main() -> None:
     adreno_fw_objs = [OUT / f'{s.stem}.o' for s in adreno_fw_srcs]
     audio_c_objs = [OUT / f'{s.stem}.o' for s in audio_c_srcs]
     audio_probe_obj = OUT / 'J716fAdspProbe.o'
+    audio_service_late = OUT / 'J716fAudioService.late.o'
     smmu_objs = [OUT / f'{s.stem}.o' for s in smmu_srcs]
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
 
@@ -1525,6 +1527,14 @@ def main() -> None:
         ['-I', str(audio_dir), '-I', str(input_dir)],
         allow_warnings=False,
     )
+    compile_late_from_record(
+        record,
+        clang,
+        audio_service_src,
+        audio_service_late,
+        ['-I', str(audio_dir)],
+        allow_warnings=False,
+    )
 
     # 7. Archive libNativeLegacyDisplay.late.a and write build-report.json
     archive = OUT / 'libNativeLegacyDisplay.late.a'
@@ -1574,6 +1584,7 @@ def main() -> None:
         usb_cdc_obj,
         *audio_c_objs,
         audio_probe_obj,
+        audio_service_late,
     ]
     run([ar, 'rcs', archive, *members])
 
@@ -1624,6 +1635,8 @@ def main() -> None:
         usb_cdc_src,
         *audio_c_srcs,
         audio_probe_src,
+        audio_service_src,
+        audio_dir / 'J716fAudioAbi.h',
     ]
     def rel_key(p: Path) -> str:
         return os.path.relpath(p, ROOT)

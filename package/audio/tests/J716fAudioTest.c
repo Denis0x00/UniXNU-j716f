@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "J716fAudioAbi.h"
 #include "J716fAudioBoard.h"
 #include "J716fCs35l41.h"
 #include "J716fFat16.h"
@@ -308,6 +309,9 @@ static void test_scm_and_board_constants(void) {
     assert(J716F_AUDIO_ADSP_SMMU_SID == 0x1801u && (J716F_AUDIO_ADSP_SMMU_SID & J716F_AUDIO_ADSP_SMMU_SID_MASK) == 1u);
     assert(J716F_AUDIO_BCLK_HZ == 1536000u);
     assert(J716F_TCSR_MUTEX_SMEM_PHYS == 0x01F43000ULL);
+    assert(sizeof(J716fAudioControl) <= J716F_AUDIO_DIAG_OFFSET);
+    assert(J716F_AUDIO_DIAG_OFFSET + sizeof(J716fAudioDiag) <= J716F_AUDIO_TRACE_OFFSET);
+    assert(J716F_AUDIO_TRACE_OFFSET + sizeof(J716fAudioTrace) <= 4096u);
 }
 
 int main(void) {

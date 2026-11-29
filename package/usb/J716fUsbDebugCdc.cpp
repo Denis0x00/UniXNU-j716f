@@ -49,6 +49,7 @@ extern int j716f_adsp_survey_now(void) __attribute__((weak_import));
 extern int j716f_adsp_boot_now(void) __attribute__((weak_import));
 extern int j716f_audio_amp_probe_now(void) __attribute__((weak_import));
 extern int j716f_audio_play_tone_now(void) __attribute__((weak_import));
+extern int j716f_audio_service_start_now(void) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
 
 extern volatile uint32_t armcpu_smp_running __attribute__((weak_import));
@@ -838,6 +839,17 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(abuf);
         } else {
             s.reply.writeStr("[usb] AUDIO.TONE: unavailable\r\n");
+        }
+    } else if (strEq(raw, "audio.svc")) {
+        if (&j716f_audio_service_start_now && &j716f_adsp_snapshot) {
+            const int rc = j716f_audio_service_start_now();
+            snprintf(buf, sizeof(buf), "[usb] AUDIO.SVC: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char abuf[2560];
+            j716f_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr(abuf);
+        } else {
+            s.reply.writeStr("[usb] AUDIO.SVC: unavailable\r\n");
         }
     } else if (strEq(raw, "wcn") || strEq(raw, "wcn.status")) {
         if (&j716f_wcn_snapshot) {

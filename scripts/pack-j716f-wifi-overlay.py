@@ -206,6 +206,7 @@ def main() -> int:
     ap.add_argument("--bt-bluetoothd", type=Path, help="Patched & signed 21H461 bluetoothd")
     ap.add_argument("--bt-bluetoothd-json", type=Path, help="patch-j716f-bluetoothd.py JSON report")
     ap.add_argument("--bt-userland-dir", type=Path, help="Directory with BlueTool, QcaBTType0.dylib, trust-bt.json")
+    ap.add_argument("--audio-hal-dir", type=Path, help="Directory with J716fAudio.driver and trust-audio.json")
     ap.add_argument("--out-addon", type=Path, required=True)
     ap.add_argument("--out-trust-json", type=Path, required=True)
     args = ap.parse_args()
@@ -248,6 +249,9 @@ def main() -> int:
         "bluetooth-bin/BlueTool",
         "bluetooth-bin/QcaBluetooth.runtime",
         "bluetooth-lib/QcaBTType0.dylib",
+        "audio/J716fAudio.driver/J716fAudio",
+        "audio/J716fAudio.driver/Info.plist",
+        "audio/J716fAudio.driver/_CodeSignature/CodeResources",
     }
     base_entries = unpack_ngpuadd2(args.base_addon.read_bytes())
     filtered = [e for e in base_entries if e[0] not in drop_names]
@@ -303,6 +307,25 @@ def main() -> int:
             "bt_type0_cdhash": type0_cdhash,
         }
 
+    audio_cdhash: str | None = None
+    if args.audio_hal_dir is not None:
+        audio_dir = args.audio_hal_dir
+        bundle = audio_dir / "J716fAudio.driver"
+        audio_trust = json.loads((audio_dir / "trust-audio.json").read_text(encoding="utf-8"))
+        hal_bin = (bundle / "J716fAudio").read_bytes()
+        hal_plist = (bundle / "Info.plist").read_bytes()
+        _check_macho64(hal_bin, "J716fAudio")
+        if hashlib.sha256(hal_bin).hexdigest() != audio_trust.get("binary_sha256"):
+            raise SystemExit("J716fAudio SHA-256 mismatch against trust-audio.json")
+        audio_cdhash = _check_cdhash(audio_trust["cdhash"], "J716fAudio")
+        filtered.extend([
+            ("audio/J716fAudio.driver/J716fAudio", 0o755, hal_bin),
+            ("audio/J716fAudio.driver/Info.plist", 0o644, hal_plist),
+        ])
+        code_res = bundle / "_CodeSignature/CodeResources"
+        if code_res.is_file():
+            filtered.append(("audio/J716fAudio.driver/_CodeSignature/CodeResources", 0o644, code_res.read_bytes()))
+
     filtered.sort(key=lambda item: item[0])
     merged_addon = pack_ngpuadd2(filtered)
     args.out_addon.parent.mkdir(parents=True, exist_ok=True)
@@ -314,19 +337,25 @@ def main() -> int:
     extras.add(cache_cdhash)
     for v in bt_cdhashes.values():
         extras.add(v)
+    if audio_cdhash is not None:
+        extras.add(audio_cdhash)
     trust["extra_cdhashes"] = sorted(extras)
     trust["wifi_supplicant_cdhash"] = sup_cdhash
     trust["wifi_launchd_cache_cdhash"] = cache_cdhash
     for k, v in bt_cdhashes.items():
         trust[k] = v
+    if audio_cdhash is not None:
+        trust["audio_hal_cdhash"] = audio_cdhash
     args.out_trust_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_trust_json.write_text(json.dumps(trust, indent=2) + "\n", encoding="utf-8")
 
-    print(f"MERGED_LAUNCHD_JOBS {orig_jobs} -> {orig_jobs + 1} ({len(merged_plist)} B, bt={enable_bt})")
+    print(f"MERGED_LAUNCHD_JOBS {orig_jobs} -> {orig_jobs + 1} ({len(merged_plist)} B, bt={enable_bt}, audio={audio_cdhash is not None})")
     print(f"LAUNCHD_CACHE_CDHASH {cache_cdhash}")
     print(f"SUPPLICANT_CDHASH {sup_cdhash}")
     for k, v in bt_cdhashes.items():
         print(f"{k.upper()} {v}")
+    if audio_cdhash is not None:
+        print(f"AUDIO_HAL_CDHASH {audio_cdhash}")
     print(f"OUT_ADDON {args.out_addon} ({len(merged_addon)} B, {len(filtered)} entries)")
     return 0
 

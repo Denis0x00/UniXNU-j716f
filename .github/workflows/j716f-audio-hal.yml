@@ -1,0 +1,48 @@
+name: J716F Audio HAL Plug-In (iOS 17 J716fAudio.driver)
+
+# Builds the arm64-apple-ios17.0 (non-PAC) CoreAudio AudioServerPlugIn bundle
+# J716fAudio.driver using Apple Xcode iphoneos SDK + macOS CoreAudio headers and
+# 4 KiB-page ad-hoc codesign. Contains zero Apple IPSW content or OEM firmware.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/j716f-audio-hal.yml"
+      - "hal/**"
+      - "package/audio/J716fAudioAbi.h"
+      - "scripts/build-j716f-audio-hal.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j716f-audio-hal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-audio-hal:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout UniXNU-j716f
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and 4K-sign arm64-apple-ios17.0 J716fAudio.driver
+        run: |
+          python3 scripts/build-j716f-audio-hal.py out/j716f-audio-hal arm64-apple-ios17.0
+          ls -la out/j716f-audio-hal/ out/j716f-audio-hal/J716fAudio.driver/
+          cat out/j716f-audio-hal/trust-audio.json
+
+      - name: Upload J716F iOS 17 Audio HAL artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: j716f-audio-hal-ios17
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            out/j716f-audio-hal/J716fAudio.driver
+            out/j716f-audio-hal/trust-audio.json

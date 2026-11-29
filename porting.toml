@@ -580,10 +580,14 @@ components = []
 paths = [
   "configs/j716f_defconfig",
   "package/audio/**",
+  "hal/**",
   "package/storage/r41/R41Entry.cpp",
   "package/display/J716fLegacyDisplayProbe.cpp",
   "package/usb/J716fUsbDebugCdc.cpp",
+  "patches/xnu/j716f-wifi-launchd-cache.patch",
   "scripts/build-j716f-display-keystore.py",
+  "scripts/build-j716f-audio-hal.py",
+  "scripts/pack-j716f-wifi-overlay.py",
 ]
 inputs = [
   "SM8250 ADSP/LPASS (PIL 0x8A100000+29 MiB, PAS 1, SMEM 0x80900000, TCSR mutex 3 0x01F43000, IPCC 0x00408000 SPI 229, AOSS QMP 0x0C300000, RSC DRV2 Active TCS 1 lcx.lvl/lmx.lvl), UFS LUN 4 modem_a FAT16 (/image/adsp.mdt+.b00..b18), QUPv3 Wrap0 SE4 I2C (0x00990000, GPIO 8/9, SMMU SID 0x05A3), 4x Cirrus Logic CS35L41 (0x40..0x43, VA=ldoa16 3025 mV, shared reset GPIO 131, boost 1.0 uH / 15 uF / 3.5 A), and Primary MI2S (PRI_MI2S_RX 0x1000, SD1, GPIO 138..141).",

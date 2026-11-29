@@ -10,6 +10,7 @@
 //   - Boot-arg j716f-audio=2: also play a safe 1.5s stereo test tone (440 Hz L / 554 Hz R).
 //   - Interactive COM9 commands: adsp, adsp.survey, adsp.boot, audio.amp, audio.tone.
 
+#include "J716fAudioAbi.h"
 #include "J716fAudioBoard.h"
 #include "J716fCs35l41.h"
 #include "J716fFat16.h"
@@ -32,11 +33,18 @@ extern "C" {
 #include <IOKit/IOLocks.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
+#include <libkern/c++/OSMetaClass.h>
+#include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
 
 extern "C" {
+extern kmod_info_t g_kernel_kmod_info;
+extern void j716f_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_J716fAudioService.cpp");
+extern void j716f_audio_service_start(void);
+extern volatile int32_t j716f_audio_service_stats[8];
+extern volatile uint64_t j716f_audio_clock_stats[4];
 extern int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst)
     __attribute__((weak_import));
 extern int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *)
@@ -215,6 +223,41 @@ struct AudioState {
     uint32_t lastMemHandle = 0;
     uint32_t toneBufsSent = 0;
     uint64_t lastDspAddr = 0;
+
+    /* Stage D3 CoreAudio service (J716fAudio IOService + continuous Q6ASM streaming) */
+    IOLock *svcWakeLock = nullptr;
+    uint32_t svcWakeVar = 0;
+    IOBufferMemoryDescriptor *svcControlMem = nullptr;
+    IOBufferMemoryDescriptor *svcOutRingMem = nullptr;
+    IOBufferMemoryDescriptor *svcInRingMem = nullptr;
+    IOBufferMemoryDescriptor *svcDmaBuf = nullptr;
+    J716fAudioControl *svcCtl = nullptr;
+    int16_t *svcOutRing = nullptr;
+    int16_t *svcInRing = nullptr;
+    uint8_t *svcDmaVa = nullptr;
+    uint64_t svcDmaPa = 0;
+    uint64_t svcDspAddr = 0;
+    volatile uint32_t svcServing = 0;
+    volatile uint32_t svcWant = 0;
+    volatile uint32_t svcWriteDonePending = 0;
+    bool svcThreadStarted = false;
+    bool svcPublished = false;
+    bool svcRunning = false;
+    uint16_t svcCoppId = 0;
+    uint32_t svcMemHandle = 0;
+    uint32_t svcInFlight = 0;
+    uint64_t svcNext = 0;
+    uint64_t svcDone = 0;
+    uint64_t svcFirst = 0;
+    int64_t svcBaseLead = 0;
+    uint32_t svcStopAskedMs = 0;
+    uint32_t svcStarts = 0;
+    uint32_t svcStops = 0;
+    uint32_t svcSentTotal = 0;
+    uint32_t svcDoneTotal = 0;
+    uint32_t svcResyncs = 0;
+    int32_t svcLastErr = 0;
+    uint32_t svcGain = 15u;
 };
 
 AudioState g;
@@ -507,7 +550,12 @@ void glinkReceiveCb(void *, QcomGlinkChannel *ch, const uint8_t *data, uint32_t 
 
     J716fAprMsg msg = {};
     if (j716f_apr_parse(data, length, &msg) == 0 && msg.opcode == Q6_ASM_DATA_EVENT_WRITE_DONE_V2) {
-        ++g.writeDoneCount;
+        __atomic_add_fetch(&g.writeDoneCount, 1u, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&g.svcServing, __ATOMIC_ACQUIRE)) {
+            __atomic_add_fetch(&g.svcWriteDonePending, 1u, __ATOMIC_ACQ_REL);
+            if (g.svcWakeLock) IOLockWakeup(g.svcWakeLock, &g.svcWakeVar, false);
+        }
+        return;
     }
     if (g.aprLock && length <= sizeof(g.inbox[0].data)) {
         IOLockLock(g.aprLock);
@@ -1332,7 +1380,7 @@ int csRunProgram(uint8_t addr, const J716fCsStep *steps, unsigned count,
     return 0;
 }
 
-int probeAmpsLocked(bool doInit) {
+int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
     if (rc != 0) return rc;
 
@@ -1342,7 +1390,7 @@ int probeAmpsLocked(bool doInit) {
         AmpInfo &a = g.amps[i];
         uint32_t reads[4] = {};
         if (doInit) {
-            const unsigned n = j716f_cs35l41_init_program(steps, a.slot, CS35L41_SAFE_PCM_GAIN);
+            const unsigned n = j716f_cs35l41_init_program(steps, a.slot, pcmGain);
             a.lastRc = csRunProgram(a.addr, steps, n, reads, 4u);
             a.devid = reads[0];
             a.revid = reads[1];
@@ -1394,6 +1442,7 @@ int setupAdspSmmuLocked(uint64_t phys, uint32_t bytes) {
 
 /* ---- Play a safe 1.5s stereo sine tone (440 Hz L / 554 Hz R) through PRI_MI2S + 4x CS35L41 ---- */
 int playTestToneLocked() {
+    if (g.svcRunning) return -16; /* busy serving CoreAudio */
     g.toneStage = 1;
     g.toneErr = 0;
     g.toneBufsSent = 0;
@@ -1632,6 +1681,476 @@ cleanup:
     return rc;
 }
 
+/* ---- Stage D3: CoreAudio AudioServerPlugIn service (J716fAudio IOService) ---- */
+constexpr uint32_t kSvcPeriodFrames = J716F_AUDIO_PERIOD_FRAMES; /* 480 frames = 10 ms */
+constexpr uint32_t kSvcPeriodBytes  = kSvcPeriodFrames * J716F_AUDIO_OUT_CHANNELS * 2u; /* 1920 B */
+constexpr uint32_t kSvcSlots        = 8u;
+constexpr uint32_t kSvcInFlight     = 4u;
+constexpr uint32_t kSvcDmaBytes     = 65536u;
+constexpr uint32_t kSvcRingFrames   = J716F_AUDIO_RING_FRAMES;
+constexpr uint32_t kSvcLeadFrames   = 30u * kSvcPeriodFrames; /* 300 ms */
+constexpr uint32_t kSvcKeepMs       = 5000u;
+constexpr int64_t  kSvcDriftLimit   = 3 * static_cast<int64_t>(kSvcPeriodFrames);
+
+uint64_t div128by64(uint64_t hi, uint64_t lo, uint64_t d) {
+    if (d == 0ULL) return 0ULL;
+    uint64_t q = 0ULL;
+    uint64_t r = hi % d;
+    for (int i = 63; i >= 0; --i) {
+        const uint64_t bit = (lo >> i) & 1ULL;
+        const bool carry = (r >> 63) != 0ULL;
+        r = (r << 1) | bit;
+        if (carry || r >= d) {
+            r -= d;
+            q |= (1ULL << i);
+        }
+    }
+    return q;
+}
+
+uint64_t svcFramesNow() {
+    if (!g.svcCtl || !g.svcCtl->ticks_per_frame_q32) return 0ULL;
+    const uint64_t now = mach_absolute_time();
+    const uint64_t anchor = g.svcCtl->out_anchor_host;
+    if (now <= anchor) return 0ULL;
+    const uint64_t dt = now - anchor;
+    return div128by64(dt >> 32, dt << 32, g.svcCtl->ticks_per_frame_q32);
+}
+
+void svcNotePeak(const int16_t *p, uint32_t count) {
+    int32_t peak = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const int32_t v = p[i] < 0 ? -static_cast<int32_t>(p[i]) : static_cast<int32_t>(p[i]);
+        if (v > peak) peak = v;
+    }
+    if (peak > 0x7FFF) peak = 0x7FFF;
+    const uint32_t cur = static_cast<uint32_t>(j716f_audio_service_stats[7]);
+    if (static_cast<uint32_t>(peak) > (cur & 0xFFFFu)) {
+        j716f_audio_service_stats[7] = static_cast<int32_t>((cur & 0xFFFF0000u) | static_cast<uint32_t>(peak));
+    }
+}
+
+void svcSyncPlayback() {
+    const uint64_t now = svcFramesNow();
+    const uint64_t played = g.svcDone - g.svcFirst;
+    const int64_t lead = static_cast<int64_t>(g.svcNext * kSvcPeriodFrames) - static_cast<int64_t>(now);
+    if (played < 2u * kSvcInFlight) return;
+    if (played == 2u * kSvcInFlight) {
+        g.svcBaseLead = lead;
+        const int64_t want = lead + 2 * static_cast<int64_t>(kSvcPeriodFrames);
+        g.svcCtl->lead_frames = static_cast<uint32_t>(
+            want < static_cast<int64_t>(kSvcLeadFrames) ? static_cast<int64_t>(kSvcLeadFrames)
+            : want > 24000 ? 24000 : want);
+        return;
+    }
+    const int64_t drift = lead - g.svcBaseLead;
+    if (drift > kSvcDriftLimit || drift < -kSvcDriftLimit) {
+        const int64_t target = static_cast<int64_t>(now) + g.svcBaseLead + static_cast<int64_t>(kSvcPeriodFrames / 2u);
+        g.svcNext = (target > 0) ? (static_cast<uint64_t>(target) / kSvcPeriodFrames) : 0ULL;
+        ++g.svcResyncs;
+    }
+}
+
+bool svcSubmitPeriod(uint64_t n) {
+    if (!g.svcRunning || !g.svcDmaVa || !g.svcOutRing || !g.svcCtl || !g.aprCh) return false;
+    const uint32_t slot = static_cast<uint32_t>(n % kSvcSlots);
+    const uint32_t off = slot * kSvcPeriodBytes;
+    int16_t *dst = reinterpret_cast<int16_t *>(g.svcDmaVa + off);
+    const uint32_t at = static_cast<uint32_t>((n * kSvcPeriodFrames) % kSvcRingFrames);
+    const uint32_t head = (kSvcRingFrames - at < kSvcPeriodFrames) ? (kSvcRingFrames - at) : kSvcPeriodFrames;
+
+    memcpy(dst, g.svcOutRing + at * J716F_AUDIO_OUT_CHANNELS, head * J716F_AUDIO_OUT_CHANNELS * 2u);
+    if (head < kSvcPeriodFrames) {
+        memcpy(dst + head * J716F_AUDIO_OUT_CHANNELS, g.svcOutRing,
+               (kSvcPeriodFrames - head) * J716F_AUDIO_OUT_CHANNELS * 2u);
+    }
+    /* Clear consumed frames so multiple CoreAudio IO contexts mix cleanly without stale wrap audio. */
+    memset(g.svcOutRing + at * J716F_AUDIO_OUT_CHANNELS, 0, head * J716F_AUDIO_OUT_CHANNELS * 2u);
+    if (head < kSvcPeriodFrames) {
+        memset(g.svcOutRing, 0, (kSvcPeriodFrames - head) * J716F_AUDIO_OUT_CHANNELS * 2u);
+    }
+
+    uint64_t recent = 0;
+    nanoseconds_to_absolutetime(100000000ULL, &recent);
+    const uint32_t want = __atomic_load_n(&g.svcWant, __ATOMIC_ACQUIRE);
+    if ((want & J716fAudioOutputRunning) &&
+        mach_absolute_time() - g.svcCtl->out_written_host < recent &&
+        g.svcCtl->out_written < (n + 1u) * kSvcPeriodFrames) {
+        g.svcCtl->out_late = g.svcCtl->out_late + 1u;
+    } else if ((want & J716fAudioOutputRunning) && g.svcCtl->out_written >= (n + 1u) * kSvcPeriodFrames) {
+        uint32_t run = 0u, longest = 0u, loud = 0u;
+        for (uint32_t i = 0; i < kSvcPeriodFrames; ++i) {
+            const bool quiet = (dst[2u * i] == 0 && dst[2u * i + 1u] == 0);
+            run = quiet ? (run + 1u) : 0u;
+            if (run > longest) longest = run;
+            if (!quiet) ++loud;
+        }
+        if (longest >= 64u && loud) g.svcCtl->out_holes = g.svcCtl->out_holes + 1u;
+    }
+    svcNotePeak(dst, kSvcPeriodFrames * J716F_AUDIO_OUT_CHANNELS);
+    cacheRange(dst, kSvcPeriodBytes, 0);
+
+    uint8_t pkt[128];
+    const uint32_t tok = ++g.aprTokenSeq;
+    const uint32_t plen = j716f_q6asm_build_write_v2(pkt, sizeof(pkt), tok, 1u, 1u,
+                                                     g.svcDspAddr + off, g.svcMemHandle,
+                                                     kSvcPeriodBytes, static_cast<uint32_t>(n + 1u));
+    int wrc = QcomGlinkAgain;
+    const uint32_t t0 = nowMs();
+    while (nowMs() - t0 < 200u) {
+        if (g.glinkLock) IOLockLock(g.glinkLock);
+        wrc = qcom_glink_send(&g.glink, g.aprCh, pkt, plen);
+        if (g.glinkLock) IOLockUnlock(g.glinkLock);
+        if (wrc != QcomGlinkAgain) break;
+        IOSleep(1);
+    }
+    if (wrc != QcomGlinkOk) {
+        g.svcLastErr = wrc;
+        return false;
+    }
+    ++g.glinkTx;
+    ++g.svcSentTotal;
+    ++g.svcInFlight;
+    return true;
+}
+
+int svcOpenOutputLocked() {
+    if (g.svcRunning) return 0;
+    uint8_t pkt[128], rspBuf[256];
+    J716fAprMsg rsp = {};
+    uint32_t tok = 0u, plen = 0u;
+    int rc = 0;
+    bool afeStarted = false, admOpened = false, asmOpened = false, ampsUp = false;
+    uint16_t coppId = 0u;
+    uint32_t memHandle = 0u;
+
+    /* 1. Q6AFE PRI_MI2S_RX clock + I2S SD1 stereo + start */
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
+                                       Q6_AFE_CLK_ID_PRI_MI2S_IBIT, J716F_AUDIO_BCLK_HZ, 1u);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_i2s_cfg(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
+                                     Q6_AFE_I2S_SD1, Q6_AFE_I2S_STEREO,
+                                     Q6_AFE_I2S_WS_SRC_INTERNAL, J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_START, Q6_AFE_PORT_PRI_MI2S_RX);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    afeStarted = true;
+
+    /* 2. Power up all present CS35L41 amps */
+    {
+        J716fCsStep upSteps[CS35L41_MAX_STEPS];
+        const unsigned upN = j716f_cs35l41_power_up_program(upSteps);
+        for (unsigned i = 0; i < J716F_CS35L41_COUNT; ++i) {
+            if (!g.amps[i].present) continue;
+            uint32_t stReads[2] = {};
+            g.amps[i].lastRc = csRunProgram(g.amps[i].addr, upSteps, upN, stReads, 2u);
+            g.amps[i].irq1 = stReads[0];
+        }
+        ampsUp = true;
+    }
+
+    /* 3. Q6ADM open COPP */
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_open_v5(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
+                                     J716F_AUDIO_CHANNELS, J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_ADM_CMDRSP_DEVICE_OPEN_V5, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    {
+        J716fAdmOpenRsp admRsp = {};
+        if (j716f_apr_decode_adm_open_rsp(&rsp, &admRsp) != 0 || admRsp.status != 0u) {
+            rc = admRsp.status ? -static_cast<int>(admRsp.status) : -71;
+            goto fail;
+        }
+        coppId = admRsp.copp_id;
+        admOpened = true;
+    }
+
+    /* 4. Q6ASM open write stream + map shared 64 KiB DMA buffer + media format + route + run */
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_open_write_v3(pkt, sizeof(pkt), tok, 1u, 1u, J716F_AUDIO_BITS);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    asmOpened = true;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_mem_map(pkt, sizeof(pkt), tok, 1u, g.svcDspAddr, kSvcDmaBytes);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_ASM_CMDRSP_SHARED_MEM_MAP, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+    {
+        J716fAsmMapRsp mapRsp = {};
+        if (j716f_apr_decode_asm_map_rsp(&rsp, &mapRsp) != 0 || mapRsp.mem_map_handle == 0u) {
+            rc = -71;
+            goto fail;
+        }
+        memHandle = mapRsp.mem_map_handle;
+    }
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_media_fmt_pcm(pkt, sizeof(pkt), tok, 1u, 1u,
+                                           J716F_AUDIO_CHANNELS, J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_matrix_map(pkt, sizeof(pkt), tok, 1u, coppId);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6asm_build_run_v2(pkt, sizeof(pkt), tok, 1u, 1u);
+    rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
+    if (rc != 0) goto fail;
+
+    g.svcCoppId = coppId;
+    g.svcMemHandle = memHandle;
+    g.lastCoppId = coppId;
+    g.lastMemHandle = memHandle;
+    memset(g.svcOutRing, 0, kSvcRingFrames * J716F_AUDIO_OUT_CHANNELS * 2u);
+    (void)__atomic_exchange_n(&g.svcWriteDonePending, 0u, __ATOMIC_ACQ_REL);
+    g.svcNext = g.svcDone = g.svcFirst = (svcFramesNow() + kSvcPeriodFrames - 1u) / kSvcPeriodFrames;
+    g.svcCtl->out_frames = 0ULL;
+    g.svcInFlight = 0u;
+    g.svcRunning = true;
+    while (g.svcInFlight < kSvcInFlight && svcSubmitPeriod(g.svcNext)) ++g.svcNext;
+    __atomic_or_fetch(&g.svcCtl->state, J716fAudioOutputRunning, __ATOMIC_ACQ_REL);
+    ++g.svcStarts;
+    g.svcLastErr = 0;
+    return 0;
+
+fail:
+    g.svcLastErr = rc;
+    IOLog("[J716F audio] svcOpenOutput failed rc=%d\n", rc);
+    if (ampsUp) {
+        J716fCsStep dnSteps[CS35L41_MAX_STEPS];
+        const unsigned dnN = j716f_cs35l41_power_down_program(dnSteps);
+        for (unsigned i = 0; i < J716F_CS35L41_COUNT; ++i) {
+            if (g.amps[i].present) (void)csRunProgram(g.amps[i].addr, dnSteps, dnN, nullptr, 0u);
+        }
+    }
+    if (asmOpened) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_close(pkt, sizeof(pkt), tok, 1u, 1u);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (memHandle) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_mem_unmap(pkt, sizeof(pkt), tok, 1u, memHandle);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (admOpened) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6adm_build_close_v5(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX, coppId);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    if (afeStarted) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_STOP, Q6_AFE_PORT_PRI_MI2S_RX);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
+                                           Q6_AFE_CLK_ID_PRI_MI2S_IBIT, 0u, 0u);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    }
+    return rc;
+}
+
+void svcCloseOutputLocked() {
+    if (!g.svcRunning) return;
+    g.svcRunning = false;
+    __atomic_and_fetch(&g.svcCtl->state, ~J716fAudioOutputRunning, __ATOMIC_ACQ_REL);
+
+    J716fCsStep dnSteps[CS35L41_MAX_STEPS];
+    const unsigned dnN = j716f_cs35l41_power_down_program(dnSteps);
+    for (unsigned i = 0; i < J716F_CS35L41_COUNT; ++i) {
+        if (g.amps[i].present) (void)csRunProgram(g.amps[i].addr, dnSteps, dnN, nullptr, 0u);
+    }
+
+    uint8_t pkt[128], rspBuf[256];
+    J716fAprMsg rsp = {};
+    uint32_t tok = ++g.aprTokenSeq;
+    uint32_t plen = j716f_q6asm_build_close(pkt, sizeof(pkt), tok, 1u, 1u);
+    (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+
+    if (g.svcMemHandle) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6asm_build_mem_unmap(pkt, sizeof(pkt), tok, 1u, g.svcMemHandle);
+        (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+        g.svcMemHandle = 0u;
+    }
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6adm_build_close_v5(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX, g.svcCoppId);
+    (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_port_cmd(pkt, sizeof(pkt), tok, Q6_AFE_CMD_DEVICE_STOP, Q6_AFE_PORT_PRI_MI2S_RX);
+    (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+
+    tok = ++g.aprTokenSeq;
+    plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
+                                       Q6_AFE_CLK_ID_PRI_MI2S_IBIT, 0u, 0u);
+    (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
+    ++g.svcStops;
+}
+
+void audioServiceLoop(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "j716f-audio");
+    for (;;) {
+        const uint32_t want = __atomic_load_n(&g.svcWant, __ATOMIC_ACQUIRE);
+        if (want & J716fAudioOutputRunning) {
+            g.svcStopAskedMs = 0u;
+            if (!g.svcRunning) {
+                IOLockLock(g.opLock);
+                (void)svcOpenOutputLocked();
+                IOLockUnlock(g.opLock);
+            }
+        } else if (g.svcRunning) {
+            if (!g.svcStopAskedMs) {
+                g.svcStopAskedMs = nowMs();
+            } else if (nowMs() - g.svcStopAskedMs >= kSvcKeepMs) {
+                g.svcStopAskedMs = 0u;
+                IOLockLock(g.opLock);
+                svcCloseOutputLocked();
+                IOLockUnlock(g.opLock);
+            }
+        }
+
+        const uint32_t doneN = __atomic_exchange_n(&g.svcWriteDonePending, 0u, __ATOMIC_ACQ_REL);
+        if (doneN && g.svcRunning) {
+            for (uint32_t i = 0; i < doneN; ++i) {
+                if (g.svcInFlight) --g.svcInFlight;
+                ++g.svcDone;
+                ++g.svcDoneTotal;
+            }
+            g.svcCtl->out_frames = (g.svcDone - g.svcFirst) * kSvcPeriodFrames;
+            svcSyncPlayback();
+            while (g.svcInFlight < kSvcInFlight && svcSubmitPeriod(g.svcNext)) ++g.svcNext;
+        }
+
+        uint64_t deadline = 0;
+        clock_interval_to_deadline(g.svcRunning ? 10u : 200u, kMillisecondScale, &deadline);
+        IOLockLock(g.svcWakeLock);
+        if (__atomic_load_n(&g.svcWriteDonePending, __ATOMIC_ACQUIRE) == 0u) {
+            IOLockSleepDeadline(g.svcWakeLock, &g.svcWakeVar, deadline, THREAD_UNINT);
+        }
+        IOLockUnlock(g.svcWakeLock);
+    }
+}
+
+bool setupSvcSharedAndDmaLocked() {
+    if (g.svcCtl && g.svcOutRing && g.svcInRing && g.svcDmaVa) return true;
+
+    const IOOptionBits shared =
+        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryKernelUserShared);
+    if (!g.svcControlMem) {
+        g.svcControlMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, shared, 4096u, 4096u);
+    }
+    if (!g.svcOutRingMem) {
+        g.svcOutRingMem = IOBufferMemoryDescriptor::inTaskWithOptions(
+            kernel_task, shared, kSvcRingFrames * J716F_AUDIO_OUT_CHANNELS * 2u, 4096u);
+    }
+    if (!g.svcInRingMem) {
+        g.svcInRingMem = IOBufferMemoryDescriptor::inTaskWithOptions(
+            kernel_task, shared, kSvcRingFrames * J716F_AUDIO_IN_CHANNELS * 2u, 4096u);
+    }
+    if (!g.svcControlMem || !g.svcOutRingMem || !g.svcInRingMem) return false;
+
+    if (!g.svcDmaBuf) {
+        g.svcDmaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task,
+            static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+            kSvcDmaBytes, 0xFFFFFFF000ULL);
+        if (!g.svcDmaBuf || g.svcDmaBuf->prepare() != kIOReturnSuccess) return false;
+        addr64_t segLen = 0;
+        g.svcDmaPa = g.svcDmaBuf->getPhysicalSegment(0, &segLen);
+        g.svcDmaVa = static_cast<uint8_t *>(g.svcDmaBuf->getBytesNoCopy());
+        if (!g.svcDmaPa || !g.svcDmaVa || segLen < kSvcDmaBytes || (g.svcDmaPa + kSvcDmaBytes) > 0x100000000ULL) {
+            return false;
+        }
+        memset(g.svcDmaVa, 0, kSvcDmaBytes);
+        cacheRange(g.svcDmaVa, kSvcDmaBytes, 1);
+    }
+    if (setupAdspSmmuLocked(g.svcDmaPa, kSvcDmaBytes) != 0) return false;
+    const uint64_t sidIdx = static_cast<uint64_t>(J716F_AUDIO_ADSP_SMMU_SID & J716F_AUDIO_ADSP_SMMU_SID_MASK);
+    g.svcDspAddr = g.svcDmaPa | (sidIdx << 32);
+    g.lastDspAddr = g.svcDspAddr;
+
+    g.svcCtl = static_cast<J716fAudioControl *>(g.svcControlMem->getBytesNoCopy());
+    g.svcOutRing = static_cast<int16_t *>(g.svcOutRingMem->getBytesNoCopy());
+    g.svcInRing = static_cast<int16_t *>(g.svcInRingMem->getBytesNoCopy());
+    memset(g.svcCtl, 0, 4096u);
+    memset(g.svcOutRing, 0, kSvcRingFrames * J716F_AUDIO_OUT_CHANNELS * 2u);
+    memset(g.svcInRing, 0, kSvcRingFrames * J716F_AUDIO_IN_CHANNELS * 2u);
+
+    mach_timebase_info_data_t tb = {};
+    clock_timebase_info(&tb);
+    g.svcCtl->rate = J716F_AUDIO_RATE;
+    g.svcCtl->out_channels = J716F_AUDIO_OUT_CHANNELS;
+    g.svcCtl->in_channels = J716F_AUDIO_IN_CHANNELS;
+    g.svcCtl->period_frames = kSvcPeriodFrames;
+    g.svcCtl->ring_frames = kSvcRingFrames;
+    g.svcCtl->lead_frames = kSvcLeadFrames;
+    const uint64_t nsNum = 1000000000ULL * tb.denom;
+    g.svcCtl->ticks_per_frame_q32 = div128by64(
+        nsNum >> 32, nsNum << 32, static_cast<uint64_t>(J716F_AUDIO_RATE) * tb.numer);
+    g.svcCtl->out_anchor_host = mach_absolute_time();
+    g.svcCtl->in_anchor_host = g.svcCtl->out_anchor_host;
+    g.svcCtl->version = J716F_AUDIO_VERSION;
+    __atomic_store_n(&g.svcCtl->magic, J716F_AUDIO_MAGIC, __ATOMIC_RELEASE);
+    return true;
+}
+
+int startCoreAudioServiceLocked() {
+    if (__atomic_load_n(&g.svcServing, __ATOMIC_ACQUIRE)) return 0;
+
+    uint32_t gainArg = g.svcGain;
+    (void)PE_parse_boot_argn("j716f-audio-gain", &gainArg, sizeof(gainArg));
+    if (gainArg > CS35L41_MAX_PCM_GAIN) gainArg = CS35L41_MAX_PCM_GAIN;
+    g.svcGain = gainArg;
+
+    int rc = bootAdspLocked();
+    if (rc != 0) { g.svcLastErr = rc; return rc; }
+    if (!configPriMi2sPins()) { g.svcLastErr = -12; return -12; }
+    rc = probeAmpsLocked(true, g.svcGain);
+    if (rc != 0) { g.svcLastErr = rc; return rc; }
+    if (!setupSvcSharedAndDmaLocked()) { g.svcLastErr = -12; return -12; }
+
+    if (!g.svcPublished) {
+        void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+        if (!handle) { g.svcLastErr = -19; return -19; }
+        j716f_audio_service_static_init();
+        if (OSMetaClass::postModLoad(handle)) { g.svcLastErr = -22; return -22; }
+        j716f_audio_service_start();
+        g.svcPublished = true;
+    }
+
+    __atomic_or_fetch(&g.svcCtl->state, J716fAudioOutputReady, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g.svcServing, 1u, __ATOMIC_RELEASE);
+
+    if (!g.svcThreadStarted) {
+        thread_t th = nullptr;
+        if (kernel_thread_start(audioServiceLoop, nullptr, &th) == KERN_SUCCESS) {
+            thread_deallocate(th);
+            g.svcThreadStarted = true;
+        } else {
+            g.svcLastErr = -12;
+            return -12;
+        }
+    }
+    IOLog("[J716F audio] CoreAudio service ready (gain=%u smmu=%d/%d dsp=0x%llx)\n",
+          g.svcGain, g.adspSmmuSlot, g.adspSmmuBank, static_cast<unsigned long long>(g.svcDspAddr));
+    g.svcLastErr = 0;
+    return 0;
+}
+
 void audioBootThread(void *arg, wait_result_t) {
     const uint32_t mode = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(arg));
     const uint32_t adspMode = mode & 0xFu;
@@ -1642,9 +2161,9 @@ void audioBootThread(void *arg, wait_result_t) {
     IOLockLock(g.opLock);
     if (audioMode >= 2u) {
         (void)playTestToneLocked();
+        (void)startCoreAudioServiceLocked();
     } else if (audioMode == 1u) {
-        (void)bootAdspLocked();
-        (void)probeAmpsLocked(true);
+        (void)startCoreAudioServiceLocked();
     } else if (adspMode >= 2u) {
         (void)bootAdspLocked();
     } else if (adspMode == 1u) {
@@ -1658,11 +2177,41 @@ void ensureLocks() {
     if (!g.opLock) g.opLock = IOLockAlloc();
     if (!g.glinkLock) g.glinkLock = IOLockAlloc();
     if (!g.aprLock) g.aprLock = IOLockAlloc();
+    if (!g.svcWakeLock) g.svcWakeLock = IOLockAlloc();
 }
 
 } // namespace
 
 extern "C" {
+
+IOBufferMemoryDescriptor *j716f_audio_memory(uint32_t type) {
+    if (!__atomic_load_n(&g.svcServing, __ATOMIC_ACQUIRE)) return nullptr;
+    IOBufferMemoryDescriptor *m = (type == J716fAudioMemoryControl) ? g.svcControlMem
+                                : (type == J716fAudioMemoryOutput)  ? g.svcOutRingMem
+                                : (type == J716fAudioMemoryInput)   ? g.svcInRingMem
+                                : nullptr;
+    if (m) m->retain();
+    return m;
+}
+
+int j716f_audio_request(uint32_t selector) {
+    if (!__atomic_load_n(&g.svcServing, __ATOMIC_ACQUIRE)) return -1;
+    switch (selector) {
+    case J716fAudioStartOutput:
+        __atomic_or_fetch(&g.svcWant, J716fAudioOutputRunning, __ATOMIC_ACQ_REL);
+        break;
+    case J716fAudioStopOutput:
+        __atomic_and_fetch(&g.svcWant, ~J716fAudioOutputRunning, __ATOMIC_ACQ_REL);
+        break;
+    case J716fAudioStartInput:
+    case J716fAudioStopInput:
+        break;
+    default:
+        return -1;
+    }
+    if (g.svcWakeLock) IOLockWakeup(g.svcWakeLock, &g.svcWakeVar, false);
+    return 0;
+}
 
 void j716f_audio_probe(void) {
     ensureLocks();
@@ -1711,6 +2260,28 @@ void j716f_adsp_snapshot(char *out, size_t cap) {
                         static_cast<unsigned long long>(g.lastDspAddr),
                         g.lastCoppId, g.lastMemHandle, g.toneBufsSent, g.writeDoneCount);
     }
+    if ((g.svcServing || g.svcLastErr) && static_cast<size_t>(pos) + 220u < cap) {
+        const J716fAudioDiag *diag = g.svcCtl
+            ? reinterpret_cast<const J716fAudioDiag *>(reinterpret_cast<const uint8_t *>(g.svcCtl) + J716F_AUDIO_DIAG_OFFSET)
+            : nullptr;
+        pos += snprintf(
+            out + pos, cap - static_cast<size_t>(pos),
+            "[usb] AUDIO_SVC: srv=%u run=%u gain=%u st=%d open=%d/%d req=%d map=%d start=%u/%u per=%u/%u late=%u hole=%u resync=%u err=%d\r\n",
+            g.svcServing, g.svcRunning ? 1u : 0u, g.svcGain,
+            j716f_audio_service_stats[0], j716f_audio_service_stats[1], j716f_audio_service_stats[2],
+            j716f_audio_service_stats[3], j716f_audio_service_stats[5],
+            g.svcStarts, g.svcStops, g.svcSentTotal, g.svcDoneTotal,
+            g.svcCtl ? g.svcCtl->out_late : 0u, g.svcCtl ? g.svcCtl->out_holes : 0u,
+            g.svcResyncs, g.svcLastErr);
+        if (diag && static_cast<size_t>(pos) + 160u < cap) {
+            pos += snprintf(
+                out + pos, cap - static_cast<size_t>(pos),
+                "[usb] AUDIO_HAL: loads=%u vol=%u(%u) wr=%u peak=%u/%u clk=%u(rc=%d) unk=%u\r\n",
+                diag->loads, diag->volume_milli, diag->volume_sets, diag->writes,
+                diag->mix_peak, static_cast<uint32_t>(j716f_audio_service_stats[7]) & 0xFFFFu,
+                diag->host_clock, diag->host_clock_result, diag->count);
+        }
+    }
     if (g.crashText[0] && static_cast<size_t>(pos) + 96u < cap) {
         snprintf(out + pos, cap - static_cast<size_t>(pos), "[usb] ADSP_CRASH: %s\r\n", g.crashText);
     }
@@ -1744,6 +2315,14 @@ int j716f_audio_play_tone_now(void) {
     ensureLocks();
     IOLockLock(g.opLock);
     const int rc = playTestToneLocked();
+    IOLockUnlock(g.opLock);
+    return rc;
+}
+
+int j716f_audio_service_start_now(void) {
+    ensureLocks();
+    IOLockLock(g.opLock);
+    const int rc = startCoreAudioServiceLocked();
     IOLockUnlock(g.opLock);
     return rc;
 }
