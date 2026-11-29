@@ -95,7 +95,9 @@
         ranges;
 
         timer: timer {
-            unixnu,adt-name = "timer";
+            // Kept for SoC inventory only (matches upstream sm8550.dtsi): ARM Generic Timer
+            // uses system registers and is not exported into ADT, avoiding any FindPHandle /
+            // AAPL,phandle dependency on unmodified upstream scripts/unixnu/devicetree.py.
             device_type = "timer";
             compatible = "arm,armv8-timer";
             clock-frequency = <19200000>;
@@ -104,7 +106,7 @@
             // PPI order: secure physical, non-secure physical, virtual, hyp.
             interrupts = <1 13 0xff08>, <1 14 0xff08>,
                          <1 11 0xff08>, <1 12 0xff08>;
-            status = "okay";
+            status = "disabled";
         };
 
         gic: interrupt-controller@17a00000 {

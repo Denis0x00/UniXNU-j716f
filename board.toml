@@ -72,7 +72,7 @@ dtb = "kits/j716f/firmware/j716f-stock-base00-overlay01-normalized.dtb"
 max_image_bytes = 100663296
 
 [bootimg.image]
-header_version = 2
+header_version = 0
 pagesize = 4096
 
 [userdata]

@@ -173,23 +173,19 @@ jobs:
           TREE7="out/j716f/ipados-17.7.11-21H461/j716f_stage7/tree"
           test -f "$TREE7/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
 
-      - name: Verify and apply board-level UniXNU core patches and package.sh --check
+      - name: Verify board.toml bootimg v0 / payload cmdline and package.sh --check on unmodified UniXNU
         run: |
           set -euo pipefail
-          for patch in device/patches/unixnu-core/*.patch; do
-            git -C unixnu apply --check "$PWD/$patch"
-            git -C unixnu apply "$PWD/$patch"
-          done
-          python3 unixnu/scripts/unixnu/test_bootimg.py -v
           python3 - <<'PY'
           import tomllib
           from pathlib import Path
           board = tomllib.loads(Path('device/board.toml').read_text(encoding='utf-8'))
+          assert board['bootimg']['image']['header_version'] == 0, 'Expected Android boot header v0'
           cmdline = ' '.join(board['payload']['kernel_args'])
           assert len(cmdline) < 1000, f'kernel_args too long: {len(cmdline)}'
           install = board['payload']['install']
           assert install['confirm'] and len(install['confirm_titles']) == len(install['confirm_args'])
-          print(f'Verified board-level core patches (0001..0002) and board.toml payload cmdline ({len(cmdline)} bytes)')
+          print(f'Verified zero-patch upstream compatibility (bootimg header v0) and payload cmdline ({len(cmdline)} bytes)')
           PY
           ln -sfn "$PWD/unixnu" "$PWD/UniXNU"
           device/scripts/package.sh --no-deps --check --os 17
@@ -220,7 +216,7 @@ jobs:
           )
           assert len(adt) > 4096, f'Unexpected small ADT size: {len(adt)}'
           for needle in (
-              b'AAPL,phandle\x00',
+              b'intc\x00',
               b'vmm-present\x00',
               b'kernel-ctrr-to-be-enabled\x00',
               b'PackedRAMDisk\x00',
@@ -230,6 +226,7 @@ jobs:
               b'buttons\x00',
           ):
               assert needle in adt, f'Generated ADT is missing {needle!r}'
+          assert b'interrupt-parent\x00' not in adt, 'Generated ADT must not emit unresolved interrupt-parent references'
           print(f'Generated valid Stage 7 Apple Device Tree ({len(adt)} bytes) from compiled dts/j716f.dts')
           PY
 

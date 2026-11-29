@@ -20,7 +20,6 @@ configs/
   j716f_stage7_defconfig       # Backwards-compatible alias of Stage 7+ desktop defconfig
 dts/j716f.dts                  # Board device tree (overlays socs/sm8250/dts/sm8250.dtsi)
 patches/xnu/                   # Board XNU patches (earlylog, verbose console, storage, APFS root probe, skip-setup, wifi/bt launchd overlay)
-patches/unixnu-core/           # Minimal pending upstream UniXNU core patches (AAPL,phandle, bootimg v2)
 package/storage/               # SHNGROOT UFS window driver + volatile RAM / opt-in persistent UFS store + skip-setup plists
 package/display/               # Board probes for upstream GopFramebuffer (CPU + fb-gpu=1 + DPU 6.0 dpu-scanout=2), RM692E6 DSI0 backlight & AppleKeyStoreState (aks=1)
 package/input/                 # Unmodified NativeHidInput (21H461 IOHIDDevice) + Goodix GT7386 I2C + PM8150 buttons
@@ -150,11 +149,7 @@ git clone https://github.com/Denis0x00/UniXNU-j716f.git
 git clone https://github.com/Denis0x00/uefi-j716f.git
 
 cd UniXNU
-# Apply the two minimal pending upstream UniXNU core patches required for TB-J716F
-# (0001: AAPL,phandle emission in devicetree.py; 0002: Android bootimg v2):
-git apply ../UniXNU-j716f/patches/unixnu-core/*.patch
-
-# Verify Format 2 packaging & patch resolution via standard scripts/package.sh
+# Verify Format 2 packaging & patch resolution directly against unmodified UniXNU/UniXNU
 ../UniXNU-j716f/scripts/package.sh --no-deps --check --os 17
 
 # Default Stage 7+ desktop build (promoted to j716f_defconfig)

@@ -83,33 +83,26 @@ findings = [
   "Added patches/xnu/j716f-staged-apps-union.patch to patches/xnu/series and verified its staging in .github/workflows/j716f-ci.yml alongside updated README.md documentation for 8-slot/SPI-265 UFS, 25 GiB persistent Data, and full built-in apps.",
   "Raised board.toml owned_memory_size to 4.5 GiB (0x120000000), added patches/xnu/j716f-window-outside-memory-adoption.patch (+525 MiB outside-RAM adoption reserving 64 MiB WCN DMA @ 0x97800000 for 5.01 GiB total XNU RAM) and patches/xnu/j716f-vm-exit-diag.patch (swap kick + /private/var/vm + exit telemetry) to patches/xnu/series, and synced .github/workflows/j716f-gpu-addon.yml to upstream UniXNU 0251c95b (M5.0 unified GPU/Turnip/bridge patches).",
   "Updated .github/workflows/j716f-ci.yml GopFramebuffer regression step to run upstream 96c1834 check-console-handoff.py, test_snapshot_pin.cpp, and test_scan_return.cpp under ASan/UBSan.",
+  "Dropped patches/unixnu-core/0001-devicetree-emit-aapl-phandle.patch by aligning socs/sm8250/dts/sm8250.dtsi with upstream sm8550.dtsi (not exporting the system-register timer node into ADT), leaving only 0002-bootimg-support-header-version-2.patch under patches/unixnu-core/.",
+  "Hardware-verified Android boot image header v0 (header_version = 0, appended DTB, 84,987,904 B, SHA-256 1ebb1376...) on live TB-J716F (boot_b direct into iPadOS 17.7.11 SpringBoard desktop in 47.1 s, VM avail=4281M, UFS err=0/0) and dropped patches/unixnu-core/0002-bootimg-support-header-version-2.patch; TB-J716F now builds, packs, and boots against completely unmodified upstream UniXNU/UniXNU.",
 ]
 completion = [
-  "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository.",
+  "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",
 ]
 limits = [
   "Hardware bootimg assembly requires a user-supplied normalized stock DTB (DTB0 + DTBO1) and UNIXNU_UNIQUE_CHIP_ID outside Git.",
-  "Two minimal pending upstream core patches (patches/unixnu-core/0001..0002) remain for real-hardware ADT AAPL,phandle emission and Android bootimg v2 assembly while keeping default board.toml compatible with unmodified upstream UniXNU/UniXNU.",
 ]
 next_action = [
-  "Upstream patches/unixnu-core/0001..0002 to UniXNU/UniXNU, refresh UniXNU devices.toml to the latest Format 2 revision, converge storage onto upstream ShengUfs, and bring up ADSP/WCD audio and native QcomDwc3 USB.",
+  "Refresh UniXNU devices.toml to the latest Format 2 revision, converge storage onto upstream ShengUfs, move runtime addon assembly into [payload.runtime], and bring up native QcomDwc3 USB and SLPI sensors.",
 ]
 [[area.evidence]]
 kind = "source"
 reference = "board.toml"
-result = "Format 2 board manifest defining Stage 7+ default kernel, firmware, device tree, userdata geometry, payload, and bootimg settings"
+result = "Format 2 board manifest defining Stage 7+ default kernel, firmware, device tree, userdata geometry, payload, and Android boot header v0 settings (zero upstream UniXNU core patches required)"
 [[area.evidence]]
 kind = "source"
 reference = "configs/j716f_defconfig"
 result = "Default Stage 7+ desktop kernel defconfig (with configs/j716f_stage6_defconfig preserving the minimal Stage 6 baseline)"
-[[area.evidence]]
-kind = "source"
-reference = "patches/unixnu-core/0001-devicetree-emit-aapl-phandle.patch"
-result = "Board-level UniXNU core patch emitting AAPL,phandle aliases for XNU FindPHandle"
-[[area.evidence]]
-kind = "source"
-reference = "patches/unixnu-core/0002-bootimg-support-header-version-2.patch"
-result = "Board-level UniXNU core patch adding Android boot header v2 support and offline layout unit tests"
 [[area.evidence]]
 kind = "host"
 reference = ".github/workflows/j716f-ci.yml"

@@ -47,13 +47,6 @@ jobs:
           path: UniXNU
           submodules: recursive
 
-      - name: Apply pending upstream UniXNU core patches for TB-J716F
-        run: |
-          for patch in device/patches/unixnu-core/*.patch; do
-            git -C UniXNU apply --check "$PWD/$patch"
-            git -C UniXNU apply "$PWD/$patch"
-          done
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Denis0x00/uefi-j716f
