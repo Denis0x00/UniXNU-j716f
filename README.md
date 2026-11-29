@@ -165,14 +165,36 @@ cd UniXNU
 ./unixnu build kernel
 ```
 
-To assemble `payload.img` and `boot.img`, supply the user-owned inputs listed in
-[proprietary-files.txt](proprietary-files.txt) (normalized stock DTB and
-`UNIXNU_UNIQUE_CHIP_ID`):
+To assemble a full-featured `payload.img` and `boot.img` directly with official
+unmodified `./unixnu` (no wrapper script or extra environment variables needed),
+place optional local firmware/archives under `package/firmware/` (see
+[proprietary-files.txt](proprietary-files.txt)) and create `unixnu.local.toml`
+inside `UniXNU`:
+
+```toml
+[build]
+device = "../UniXNU-j716f"
+uefi = "../uefi-j716f"
+dtb = "../UniXNU-j716f/package/firmware/j716f-stock-base00-overlay01-normalized.dtb"
+kernelcache = "out/ipsw/21H461/kernelcache.decompressed"
+data_ramdisk = "/path/to/data-21H461-25g.dbr"
+gpu_addon = "/path/to/gpuaddon-wifi-bt-audio.bin"
+owner_trust_cache = "/path/to/owner-trust.bundle"
+unique_chip_id = "<your-16-hex-chip-id>"
+target = "DEBUG"
+jobs = 4
+```
+
+Then run either the single-command official release flow or individual steps:
 
 ```bash
-export UNIXNU_UNIQUE_CHIP_ID="<your-16-hex-chip-id>"
+# Single-command official build + pack + manifest verification
+../UniXNU-j716f/scripts/package.sh --no-deps --os 17
+
+# Or step by step
+./unixnu build kernel --os 17
 ./unixnu build payload --os 17
-./unixnu bootimg --os 17 --uefi ../uefi-j716f --dtb /path/to/j716f-stock-base00-overlay01-normalized.dtb
+./unixnu bootimg --os 17
 ```
 
 For generating a fresh iPadOS Data seed on macOS via GitHub Actions, see

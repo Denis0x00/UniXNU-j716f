@@ -674,10 +674,14 @@ def main() -> None:
     wcn_bt_sk_src = wireless_dir / 'J716fBtTransport.c'
     wcn_wifi_net_src = wireless_dir / 'J716fWifiNet.cpp'
     wcn_wifi_stack_src = wireless_dir / 'J716fWifiStack.cpp'
+    firmware_root = ROOT / 'kits/j716f/firmware'
     ath11k_archive_env = os.environ.get('J716F_ATH11K_ARCHIVE')
-    ath11k_archive = Path(ath11k_archive_env) if ath11k_archive_env else None
-    if ath11k_archive is not None:
+    if ath11k_archive_env:
+        ath11k_archive: Path | None = Path(ath11k_archive_env)
         require(ath11k_archive.is_file(), f'J716F_ATH11K_ARCHIVE does not exist: {ath11k_archive}')
+    else:
+        default_ath11k = firmware_root / 'libJ716fAth11kWifi.a'
+        ath11k_archive = default_ath11k if default_ath11k.is_file() else None
     sm8250_platform_dir = (ROOT / 'kits/j716f').resolve().parent / 'socs/sm8250/kits/Sm8250Platform'
     sm8250_uart_src = sm8250_platform_dir / 'Sm8250GeniUart.c'
     input_dir = ROOT / 'kits/j716f/input'
@@ -1038,12 +1042,17 @@ def main() -> None:
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
 
     # Optional local-only GMU & SQE firmware embedding (never required for public/CI builds).
+    # Resolves explicit J716F_GPU_FIRMWARE_DIR first, then conventional kits/j716f/firmware/gpu-fw.
+    gpu_fw_dir_env = os.environ.get('J716F_GPU_FIRMWARE_DIR')
+    gpu_fw_dir: Path | None = Path(gpu_fw_dir_env) if gpu_fw_dir_env else (
+        firmware_root / 'gpu-fw' if (firmware_root / 'gpu-fw').is_dir() else None
+    )
     gmu_fw_path: Path | None = None
     if os.environ.get('J716F_GMU_FIRMWARE'):
         gmu_fw_path = Path(os.environ['J716F_GMU_FIRMWARE'])
         require(gmu_fw_path.is_file(), f'J716F_GMU_FIRMWARE does not exist: {gmu_fw_path}')
-    elif os.environ.get('J716F_GPU_FIRMWARE_DIR'):
-        cand = Path(os.environ['J716F_GPU_FIRMWARE_DIR']) / 'a650_gmu.bin'
+    elif gpu_fw_dir is not None:
+        cand = gpu_fw_dir / 'a650_gmu.bin'
         if cand.is_file():
             gmu_fw_path = cand
     gmu_fw_src = OUT / 'J716fGmuFirmware.c'
@@ -1080,8 +1089,8 @@ def main() -> None:
     if os.environ.get('J716F_SQE_FIRMWARE'):
         sqe_fw_path = Path(os.environ['J716F_SQE_FIRMWARE'])
         require(sqe_fw_path.is_file(), f'J716F_SQE_FIRMWARE does not exist: {sqe_fw_path}')
-    elif os.environ.get('J716F_GPU_FIRMWARE_DIR'):
-        cand = Path(os.environ['J716F_GPU_FIRMWARE_DIR']) / 'a650_sqe.fw'
+    elif gpu_fw_dir is not None:
+        cand = gpu_fw_dir / 'a650_sqe.fw'
         if cand.is_file():
             sqe_fw_path = cand
     sqe_fw_src = OUT / 'J716fSqeFirmware.c'
@@ -1118,9 +1127,9 @@ def main() -> None:
     if os.environ.get('J716F_ZAP_FIRMWARE'):
         zap_fw_path = Path(os.environ['J716F_ZAP_FIRMWARE'])
         require(zap_fw_path.is_file(), f'J716F_ZAP_FIRMWARE does not exist: {zap_fw_path}')
-    elif os.environ.get('J716F_GPU_FIRMWARE_DIR'):
+    elif gpu_fw_dir is not None:
         for name in ('a650_zap.mbn', 'a650_zap.elf'):
-            cand = Path(os.environ['J716F_GPU_FIRMWARE_DIR']) / name
+            cand = gpu_fw_dir / name
             if cand.is_file():
                 zap_fw_path = cand
                 break
@@ -1170,8 +1179,11 @@ def main() -> None:
     wifi_m3_path: Path | None = None
     wifi_bdf_path: Path | None = None
     wcn_dir_env = os.environ.get('J716F_WCN_FIRMWARE_DIR')
-    if wcn_dir_env:
-        wcn_dir = Path(wcn_dir_env)
+    wcn_dir_resolved: Path | None = Path(wcn_dir_env) if wcn_dir_env else (
+        firmware_root / 'wcn-fw' if (firmware_root / 'wcn-fw').is_dir() else None
+    )
+    if wcn_dir_resolved is not None:
+        wcn_dir = wcn_dir_resolved
         tlv_path = wcn_dir / 'htbtfw20.tlv'
         nvm_path = wcn_dir / 'htnv20.bin'
         if tlv_path.is_file() and nvm_path.is_file():
@@ -1361,6 +1373,24 @@ def main() -> None:
         run([ar, 'x', str(ath11k_archive.resolve())], cwd=ath11k_dir)
         ath11k_extra_objs = [wcn_wifi_net_late, wcn_wifi_stack_obj, *sorted(ath11k_dir.glob('*.o'))]
         require(len(ath11k_extra_objs) >= 100, f'unexpected ath11k extracted object count: {len(ath11k_extra_objs)}')
+    else:
+        # Static Mach-O kernel link still requires definitions for weak_import symbols;
+        # provide clean no-op stubs so ./unixnu build kernel links without an ath11k archive.
+        wifi_stub_src = OUT / 'J716fWifiStubs.c'
+        wifi_stub_obj = OUT / 'J716fWifiStubs.o'
+        wifi_stub_src.write_text(
+            '/* Public/CI build stub: no optional libJ716fAth11kWifi.a linked. */\n'
+            '#include <stddef.h>\n'
+            'void j716f_wifi_publish_early_dt(void) {}\n'
+            'void j716f_wifi_stack_start_async(void) {}\n'
+            'int j716f_wifi_stack_start(void) { return -1; }\n'
+            'int j716f_wifi_stack_scan_now(void) { return -1; }\n'
+            'void j716f_wifi_stack_snapshot(char *out, size_t cap) { if (out && cap) out[0] = 0; }\n'
+            'void j716f_wifi_net_diag_full(char *out, size_t cap) { if (out && cap) out[0] = 0; }\n',
+            encoding='utf-8',
+        )
+        compile_c_from_record(c_record, record, wifi_stub_src, wifi_stub_obj, [], allow_warnings=False)
+        ath11k_extra_objs = [wifi_stub_obj]
     compile_cxx_from_record(record, board_hid_src, board_hid_obj, ['-I', str(input_dir)], allow_warnings=False)
     compile_cxx_from_record(record, touch_state_src, touch_state_obj, ['-I', str(input_dir)], allow_warnings=False)
     compile_cxx_from_record(record, touch_probe_src, touch_probe_obj, ['-I', str(input_dir)], allow_warnings=True)

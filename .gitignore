@@ -1,7 +1,11 @@
 # Local developer overrides and private inputs (never commit)
 local.toml
-build-inputs.toml
+build-inputs*.toml
 private-inputs/
+package/firmware/gpu-fw/
+package/firmware/wcn-fw/
+package/firmware/*.a
+*.bundle
 *.dtb
 *.dtbo
 *.img

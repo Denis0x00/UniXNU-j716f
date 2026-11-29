@@ -19,7 +19,8 @@
 #    Generated on macOS via .github/workflows/data-seed.yml (see README-data-runner.md).
 #
 # 5. Optional Adreno 650 GPU firmware (only needed for j716f-gpu=7..11 hardware tests; never commit):
-#    Local directory: set J716F_GPU_FIRMWARE_DIR=/path/to/dir (or individual J716F_{GMU,SQE,ZAP}_FIRMWARE)
+#    Local directory: package/firmware/gpu-fw/ (auto-discovered by ./unixnu build kernel)
+#                     or set J716F_GPU_FIRMWARE_DIR=/path/to/dir (or individual J716F_{GMU,SQE,ZAP}_FIRMWARE)
 #    Expected files:
 #      - a650_gmu.bin  (GMU firmware, required for j716f-gpu=7+ GMU cold-start & GX power)
 #      - a650_sqe.fw   (CP SQE microcode, required for j716f-gpu=9+ command processor)
@@ -28,3 +29,16 @@
 #        generic linux-firmware test-key zap blobs will be rejected by retail TZ fuses)
 #    Source: Extracted from TB-J716F stock ZUI 15 vendor/firmware (super_6.img) or linux-firmware/qcom/.
 #    Note:   Public and CI builds omit these blobs and link empty 0-byte stubs cleanly.
+#
+# 6. Optional QCA6390 WCN firmware & ath11k static archive (never commit):
+#    Local paths (auto-discovered by ./unixnu build kernel, or override via J716F_WCN_FIRMWARE_DIR / J716F_ATH11K_ARCHIVE):
+#      - package/firmware/wcn-fw/{htbtfw20.tlv,htnv20.bin,qca6390/{amss20.bin,m3.bin,bdwlan.elf}}
+#      - package/firmware/libJ716fAth11kWifi.a (built via scripts/build-j716f-ath11k-wifi.py)
+#    Note:   Public and CI builds omit these and link clean no-op stubs automatically.
+#
+# 7. Optional prebuilt userspace runtime addon & merged trust bundle (for single-command ./unixnu build payload):
+#    Supply via unixnu.local.toml [build] keys:
+#      gpu_addon         = "/path/to/gpuaddon-wifi-bt-audio.bin"
+#      owner_trust_cache = "/path/to/owner-trust.bundle"
+#      data_ramdisk      = "/path/to/data-21H461-25g.dbr"
+#      dtb               = "/path/to/j716f-stock-base00-overlay01-normalized.dtb"

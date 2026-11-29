@@ -85,6 +85,7 @@ findings = [
   "Updated .github/workflows/j716f-ci.yml GopFramebuffer regression step to run upstream 96c1834 check-console-handoff.py, test_snapshot_pin.cpp, and test_scan_return.cpp under ASan/UBSan.",
   "Dropped patches/unixnu-core/0001-devicetree-emit-aapl-phandle.patch by aligning socs/sm8250/dts/sm8250.dtsi with upstream sm8550.dtsi (not exporting the system-register timer node into ADT), leaving only 0002-bootimg-support-header-version-2.patch under patches/unixnu-core/.",
   "Hardware-verified Android boot image header v0 (header_version = 0, appended DTB, 84,987,904 B, SHA-256 1ebb1376...) on live TB-J716F (boot_b direct into iPadOS 17.7.11 SpringBoard desktop in 47.1 s, VM avail=4281M, UFS err=0/0) and dropped patches/unixnu-core/0002-bootimg-support-header-version-2.patch; TB-J716F now builds, packs, and boots against completely unmodified upstream UniXNU/UniXNU.",
+  "Promoted hardware-verified M5.0 full-featured desktop kernel_args (786 B < 1000 B: 25 GiB data-persist=2 + swap, Adreno 650 GPU + DPU 90 Hz, backlight, Wi-Fi 6, BT 5.2, ADSP full-duplex audio, lite=1) and timeout=1 into default board.toml [payload], and documented single-command official unixnu.local.toml + scripts/package.sh workflow.",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",
@@ -363,12 +364,13 @@ findings = [
   "Extended scripts/build-j716f-display-keystore.py to compile package/wireless/J716fMhiQrtr.c and J716fBtTransport.c (against XNU 17 kern_control.o.json flags) and optionally link local qca6390/m3.bin and qca6390/bdwlan.elf via .incbin with 0-byte CI stubs.",
   "Extended scripts/build-j716f-display-keystore.py with optional J716F_ATH11K_ARCHIVE support to late-stage J716fWifiNet.cpp, compile J716fWifiStack.cpp, and unpack the 110-object freestanding libJ716fAth11kWifi.a into libNativeLegacyDisplay.late.a while keeping public/CI builds decoupled.",
   "Updated scripts/build-j716f-display-keystore.py write_abi_header() with kRequestNext=2960 and queuedAfter() plus clang-24 warning flags to match upstream GopFramebuffer 96c1834 and Adreno740 18384cb (UniXNU 0251c95b); verified 73 objects and 248 21H461 bindings PASS.",
+  "Updated scripts/build-j716f-display-keystore.py to auto-discover package/firmware/{gpu-fw,wcn-fw,libJ716fAth11kWifi.a} without environment variables and emit clean J716fWifiStubs.c when libJ716fAth11kWifi.a is absent so bare ./unixnu build kernel links cleanly everywhere; promoted fb-gpu=1 and dpu-scanout=2 into default board.toml.",
 ]
 completion = [
   "Native XNU framebuffer/display driver (GopFramebuffer / IOMobileFramebufferLegacy) with Adreno 650 fb-gpu=1 scanout, zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2), RM692E6 DSI0 CoreBrightness backlight control, and AppleKeyStoreState (aks=1) render iPadOS WindowServer/SpringBoard cleanly on hardware.",
 ]
 limits = [
-  "Default board.toml keeps conservative CPU GOP scanout enabled while opt-in Adreno 650 fb-gpu=1 GPU scanout and zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2) are hardware-verified on TB-J716F.",
+  "Adreno 650 fb-gpu=1 GPU scanout and zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2) are enabled by default in board.toml and hardware-verified on TB-J716F.",
 ]
 next_action = [
   "Promote verified fb-gpu=1 and dpu-scanout=2 defaults once runtime addon packaging converges onto [payload.runtime], and evaluate upstreaming SM8250 DPU constants and handoffAbandon.",
@@ -613,6 +615,7 @@ findings = [
   "Hardware-verified Stage D4 full-duplex built-in DMIC microphone capture on live TB-J716F (no WCD938x / SoundWire needed: stock DTS & mixer_paths_mtp.xml wire built-in MEMS DMICs directly to SM8250 Bolero VA/TX macro @ 0x03370000 / 0x03220000 via LPI GPIO 6/7/8/9 and PM8150B SPMI GPIO 12 DMIC_EN=LOW + GPIO 1 DMIC_SEL=HIGH): implemented Q6AFE REMOTE_LPASS_CORE_HW_VOTE (MACRO+DCODEC), 4x 19.2 MHz Bolero clocks (clks=0xf), VA macro fsgen + 2.4 MHz DMIC0/1 clocks (va=0x000f00), TX macro DEC2 (+12 dB, 48 kHz, 75 Hz HPF), Q6AFE TX_CODEC_DMA_TX_3 (0xB037, active_channels_mask=1<<2), Q6ADM LIVE_REC, and independent Q6ASM Session 2 READ_V2/READ_DONE_V2 using the upper 32 KiB DMA half; verified live full-duplex Safari WebKit online microphone test with 4K-signed full-duplex J716fAudio.driver (cdhash af5fce3c..., map=3, clk=19200000 rc=0): 7/7 clean capture start/stop cycles, 4,549 capture periods (~45.5 s), in_pk=24514 (~-2.5 dBFS real voice pickup), in_miss=0, cap resync=0, err=0 alongside 9,432/9,416 playback periods (late=0, err=0) and BTAudioHALPlugin coexistence.",
   "Delegated j716f_ufs_read_lun4() in R41Entry.cpp through the converged native_ufs_part_read(4, ...) C ABI and verified full-duplex ADSP/CS35L41/Bolero DMIC/J716fAudio.driver operation (including built-in Voice Memos) under 8-slot/SPI-265 UFS and 25 GiB persistent Data.",
   "Retained full-duplex ADSP/CS35L41/Bolero DMIC/J716fAudio.driver build integration across scripts/build-j716f-display-keystore.py (UniXNU 0251c95b GopFramebuffer ABI sync) and package/usb/J716fUsbDebugCdc.cpp VM diagnostics.",
+  "Promoted j716f-audio=1 into default board.toml [payload] kernel_args and kept ADSP/CoreAudio objects linking cleanly under zero-env ./unixnu build kernel in scripts/build-j716f-display-keystore.py.",
 ]
 completion = [
   "ADSP boots reliably on hardware, 4x CS35L41 produce clean stereo output over PRI_MI2S_RX, built-in Bolero DMICs capture clean 48 kHz mono audio over TX_CODEC_DMA_TX_3, and CoreAudio AudioServerPlugIn serves full-duplex iPadOS 17 audio alongside BTAudioHALPlugin.",

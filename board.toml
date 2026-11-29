@@ -86,24 +86,31 @@ volume = "J716FENTRY"
 size_mib = 80
 loader = "firmware"
 title = "TB-J716F iPadOS 17 (Desktop)"
-# Hardware-verified Stage 7+ desktop boot arguments (strictly read-only on UFS by default
-# via volatile 512 MiB RAM Data store; opt-in flags such as j716f-usb=1, j716f-gpu=11,
-# j716f-gpu-metal=1, fb-gpu=1, and j716f-data-persist=1/2 remain off by default).
-# Omit -v so XNU keeps kPEGraphicsMode (no scrolling text over SpringBoard);
-# serial=3 j716f-earlylog=1 retains full kernel logs in the JXLG RAM ring.
+# Hardware-verified full-featured M5.0 desktop boot arguments (25 GiB persistent UFS Data
+# with active VM swap, Adreno 650 Metal/Turnip GPU + 90 Hz DPU zero-copy direct scanout,
+# RM692E6 DSI backlight, QCA6390 Wi-Fi 6 + Bluetooth 5.2, SM8250 ADSP full-duplex audio,
+# 8-core Kryo 585 SMP/Edge + EPSS CPUfreq, and lite=1/disable-watchdogd=1 tuning).
+# Use the "Install and boot" menu entry (data-reset=1/2) for first-time Data initialization,
+# or pass --kernel-arg=KEY=VAL to ./unixnu build payload for one-off overrides.
+# Omit -v so XNU keeps kPEGraphicsMode; serial=3 j716f-earlylog=1 retains JXLG kernel logs.
 kernel_args = [
   "serial=3",
   "j716f-earlylog=1",
   "j716f-r41-continue=1",
   "j716f-skip-setup=1",
+  "j716f-usb=1",
   "j716f-battery=1",
+  "j716f-gpu=11",
+  "j716f-gpu-metal=1",
+  "gpu-addon=1",
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
   "armcpu-edge=1",
   "cpufreq=4",
-  "data-reset=1",
-  "data-fua=1",
+  "data-persist=2",
+  "vm_compressor=4",
+  "vm_max_num_swap_files=8",
   "-apfs_shared_datavolume",
   "-no_slto_panic",
   "offline-mobile-graphics-load=1",
@@ -122,9 +129,26 @@ kernel_args = [
   "touch-hid=1",
   "j716f-touch=1",
   "j716f-buttons=1",
+  "fb-gpu=1",
+  "dpu-scanout=2",
+  "vsync=90",
+  "vsync-fixed=1",
+  "j716f-gpu-bw=1",
+  "gpu-import-rw-coherent=1",
+  "lite=1",
+  "disable-watchdogd=1",
+  "kt_fixed_zones=120",
+  "use_contiguous_hint=0",
+  "sched_preemption_disable_debug_mode=0",
+  "interrupt-masked-debug-mode=0",
+  "validation_disables=0x11040",
+  "j716f-bt=1",
+  "j716f-wifi=1",
+  "no-lc=1",
   "j716f-backlight=1",
+  "j716f-audio=1",
 ]
-timeout = -1
+timeout = 1
 boot_menu_theme = "oc-like"
 tools = true
 panic_screen = false
