@@ -1,0 +1,102 @@
+TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit diagnostics hook.
+
+1. j716f_vm_swap_kick(): clears the early pre-Data-mount EROFS retry throttle timestamp and wakes
+   vm_swapfile_create_needed once /private/var (25 GiB persistent Data) mounts and /private/var/vm exists.
+2. j716f_vm_diag_read(): reads all XNU VM page buckets (max_mem, free, wire, active, inactive,
+   speculative, purgeable, compressor, throttled, secluded, cleaned, kernelcache, swapfiles/segs)
+   so COM9 diagnostics account for 100% of DRAM.
+3. proc_prepareexit() weak hook j716f_record_process_exit(): records process exit counts and
+   os_reason namespace/code in memory without console spam.
+
+--- a/osfmk/vm/vm_compressor_backing_store.c
++++ b/osfmk/vm/vm_compressor_backing_store.c
+@@ -2508,3 +2508,53 @@
+ 
+ 	lck_mtx_unlock(&vm_swap_data_lock);
+ }
++
++extern uint64_t max_mem;
++extern unsigned int vm_page_cleaned_count;
++extern unsigned int vm_page_kernelcache_count;
++
++void j716f_vm_swap_kick(void);
++void
++j716f_vm_swap_kick(void)
++{
++	if (!vm_swap_enabled) {
++		return;
++	}
++	lck_mtx_lock(&vm_swap_data_lock);
++	vm_swapfile_last_failed_to_create_ts = 0;
++	lck_mtx_unlock(&vm_swap_data_lock);
++	thread_wakeup((event_t)&vm_swapfile_create_needed);
++}
++
++void j716f_vm_diag_read(uint64_t out[20]);
++void
++j716f_vm_diag_read(uint64_t out[20])
++{
++	if (!out) {
++		return;
++	}
++	out[0] = max_mem;
++	out[1] = vm_page_free_count;
++	out[2] = vm_page_wire_count;
++	out[3] = vm_page_active_count;
++	out[4] = vm_page_inactive_count;
++	out[5] = vm_page_speculative_count;
++	out[6] = vm_page_purgeable_count;
++	out[7] = VM_PAGE_COMPRESSOR_COUNT;
++	out[8] = vm_page_throttled_count;
++#if CONFIG_SECLUDED_MEMORY
++	out[9] = vm_page_secluded_count;
++#else
++	out[9] = 0;
++#endif
++	out[10] = vm_page_cleaned_count;
++	out[11] = vm_page_kernelcache_count;
++	out[12] = (uint64_t)(int64_t)vm_compressor_mode;
++	out[13] = (uint64_t)(int64_t)vm_num_swap_files;
++	out[14] = (uint64_t)(int64_t)vm_num_swap_files_config;
++	out[15] = vm_swapfile_total_segs_alloced;
++	out[16] = vm_swapfile_total_segs_used;
++	out[17] = compressed_swap_chunk_size;
++	out[18] = vm_page_pageable_internal_count;
++	out[19] = vm_page_pageable_external_count;
++}
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1891,7 +1891,16 @@
+ 	bool corpse_source = false;
+ 	task_t task = proc_task(p);
+ 
++	extern void j716f_record_process_exit(int pid, const char *name, int rv,
++	    uint32_t ns, uint64_t code, uint32_t csflags) __attribute__((weak_import));
++	if (&j716f_record_process_exit) {
++		j716f_record_process_exit(proc_getpid(p), p->p_name, rv,
++		    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0u,
++		    p->p_exit_reason ? p->p_exit_reason->osr_code : 0ULL,
++		    proc_getcsflags(p));
++	}
++
+ 
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8277,6 +8277,14 @@
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
+ 	if (!error) native_j716f_skip_setup_prepare(p, scratch);
++	if (!error) {
++		extern void j716f_vm_swap_kick(void) __attribute__((weak_import));
++		int vm_err = j716f_skip_setup_mkdir(p, scratch, "/private/var/vm", 0);
++		printf("[J716F vm] /private/var/vm ready err=%d\n", vm_err);
++		if (!vm_err && &j716f_vm_swap_kick) {
++			j716f_vm_swap_kick();
++		}
++	}
+ done:
+ 	if (data_root) vnode_put(data_root);
+ 	native_owner_data_status = error;

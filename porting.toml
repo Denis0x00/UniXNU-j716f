@@ -81,6 +81,7 @@ findings = [
   "Synced .github/workflows/j716f-gpu-addon.yml upstream UniXNU pin from e7bddb9a7eec to fdf81eaa832c (AdrenoMetal 85832c3a PR #74 16-byte IOSurface row alignment + GopFramebuffer 0fcda4f1 PR #11 progress-meter handoff) after verifying 22/22 build/addon anchors against UniXNU@fdf81eaa, updated j716f-ci.yml summary to 19 C/C++ ASan/UBSan suites, and refreshed README.md/porting.toml status records.",
   "Updated README.md and porting.toml summary with hardware-verified Stage D1-D4 full-duplex ADSP/CS35L41/Bolero DMIC CoreAudio milestones.",
   "Added patches/xnu/j716f-staged-apps-union.patch to patches/xnu/series and verified its staging in .github/workflows/j716f-ci.yml alongside updated README.md documentation for 8-slot/SPI-265 UFS, 25 GiB persistent Data, and full built-in apps.",
+  "Raised board.toml owned_memory_size to 4.5 GiB (0x120000000), added patches/xnu/j716f-window-outside-memory-adoption.patch (+525 MiB outside-RAM adoption reserving 64 MiB WCN DMA @ 0x97800000 for 5.01 GiB total XNU RAM) and patches/xnu/j716f-vm-exit-diag.patch (swap kick + /private/var/vm + exit telemetry) to patches/xnu/series, and synced .github/workflows/j716f-gpu-addon.yml to upstream UniXNU 0251c95b (M5.0 unified GPU/Turnip/bridge patches).",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository.",
@@ -365,6 +366,7 @@ findings = [
   "Extended scripts/build-j716f-display-keystore.py to compile package/wireless/J716fMhiBoot.c and optionally link local J716F_WCN_FIRMWARE_DIR blobs (htbtfw20.tlv, htnv20.bin, and .incbin qca6390/amss20.bin) while emitting 0-byte stubs in public/CI builds.",
   "Extended scripts/build-j716f-display-keystore.py to compile package/wireless/J716fMhiQrtr.c and J716fBtTransport.c (against XNU 17 kern_control.o.json flags) and optionally link local qca6390/m3.bin and qca6390/bdwlan.elf via .incbin with 0-byte CI stubs.",
   "Extended scripts/build-j716f-display-keystore.py with optional J716F_ATH11K_ARCHIVE support to late-stage J716fWifiNet.cpp, compile J716fWifiStack.cpp, and unpack the 110-object freestanding libJ716fAth11kWifi.a into libNativeLegacyDisplay.late.a while keeping public/CI builds decoupled.",
+  "Updated scripts/build-j716f-display-keystore.py write_abi_header() with kRequestNext=2960 and queuedAfter() plus clang-24 warning flags to match upstream GopFramebuffer 96c1834 and Adreno740 18384cb (UniXNU 0251c95b); verified 73 objects and 248 21H461 bindings PASS.",
 ]
 completion = [
   "Native XNU framebuffer/display driver (GopFramebuffer / IOMobileFramebufferLegacy) with Adreno 650 fb-gpu=1 scanout, zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2), RM692E6 DSI0 CoreBrightness backlight control, and AppleKeyStoreState (aks=1) render iPadOS WindowServer/SpringBoard cleanly on hardware.",
@@ -494,6 +496,7 @@ findings = [
   "Carved a dedicated 16 MiB, 8 MiB-aligned <4 GiB DMA arena (0x9a800000 + 0x1000000, exported via j716f_wcn_dma_arena) from the low /chosen/darwinboot-memory-outside run in J716fGpuProbe.cpp for QCA6390 PCIe0 32-bit power-of-two aligned MHI/BHIe DMA while retaining 980352 KiB (~957.4 MiB) for the Adreno 650 WC VRAM pool.",
   "Expanded the reserved <4 GiB WCN DMA arena in J716fGpuProbe.cpp from 16 MiB to 64 MiB (0x97800000 + 0x4000000) to accommodate QCA6390 amss20.bin BHIe segments, QMI WLFW host memory chunks (6016 KiB DDR + 864 KiB CALDB), and ath11k CE/DP rings while retaining 931200 KiB (~909.4 MiB) for Adreno 650 WC VRAM.",
   "Updated .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU fdf81eaa832c (AdrenoMetal 85832c3a PR #74 16-byte IOSurface row alignment + GopFramebuffer 0fcda4f1) with all 14 iOS 17 / A650 patch anchors verified intact.",
+  "Adapted package/gpu/J716fGpuProbe.cpp to skip outside-RAM GPU VRAM pool registration once XNU adopts outside RAM (keeping 64 MiB WCN DMA @ 0x97800000 reserved) and synced .github/workflows/j716f-gpu-addon.yml to upstream UniXNU 0251c95b (AdrenoMetal a4f768f + M5.0 compact 4 MiB m2v slabs + WebKit.GPU OODMEM sysctl fix + Turnip BO cache trim, registering 0015-a650-optional-storage-8bit.patch after upstream 0001..0014).",
 ]
 completion = [
   "Adreno 650 GMU cold-start, ArmSmmu4K GPU/GMU contexts, CP/zap shader bring-up, full A650 KMD (Phase 3b + 4a), AdrenoMetal/Turnip 3D acceleration (Phase 4b), and smooth fb-gpu=1 + RW-coherent GPU scanout on persistent Data (Phase 4c).",
@@ -612,6 +615,7 @@ findings = [
   "Hardware-verified Stage D3 native iPadOS 17.7.11 CoreAudio quad-speaker output on live TB-J716F (boot_b with j716f-audio=1 and 4K-signed J716fAudio.driver cdhash 132a710d...): XNU union-mounted /private/var/ngpu/audio onto /System/Library/Audio/Plug-Ins/HAL (stage=5 status=0) while preserving BTAudioHALPlugin.driver; J716fAudio IOService (NativeSandboxGrantProcess=audiomxd,mediaserverd) published at boot (gain=15, smmu=5/73); audiomxd loaded J716fAudio.driver (loads=1, open=1/0, map=2), patched CoreAudio host clock to 19.2 MHz (clk=19200000 rc=0), applied system volume (vol=225), and streamed live iPadOS stereo audio through Q6ASM PRI_MI2S_RX to all 4 CS35L41 amplifiers with 0 late periods, 0 resyncs, and 0 errors (run=1 start=1/0 per=74/70 late=0 resync=0 err=0 peak=4342/361).",
   "Hardware-verified Stage D4 full-duplex built-in DMIC microphone capture on live TB-J716F (no WCD938x / SoundWire needed: stock DTS & mixer_paths_mtp.xml wire built-in MEMS DMICs directly to SM8250 Bolero VA/TX macro @ 0x03370000 / 0x03220000 via LPI GPIO 6/7/8/9 and PM8150B SPMI GPIO 12 DMIC_EN=LOW + GPIO 1 DMIC_SEL=HIGH): implemented Q6AFE REMOTE_LPASS_CORE_HW_VOTE (MACRO+DCODEC), 4x 19.2 MHz Bolero clocks (clks=0xf), VA macro fsgen + 2.4 MHz DMIC0/1 clocks (va=0x000f00), TX macro DEC2 (+12 dB, 48 kHz, 75 Hz HPF), Q6AFE TX_CODEC_DMA_TX_3 (0xB037, active_channels_mask=1<<2), Q6ADM LIVE_REC, and independent Q6ASM Session 2 READ_V2/READ_DONE_V2 using the upper 32 KiB DMA half; verified live full-duplex Safari WebKit online microphone test with 4K-signed full-duplex J716fAudio.driver (cdhash af5fce3c..., map=3, clk=19200000 rc=0): 7/7 clean capture start/stop cycles, 4,549 capture periods (~45.5 s), in_pk=24514 (~-2.5 dBFS real voice pickup), in_miss=0, cap resync=0, err=0 alongside 9,432/9,416 playback periods (late=0, err=0) and BTAudioHALPlugin coexistence.",
   "Delegated j716f_ufs_read_lun4() in R41Entry.cpp through the converged native_ufs_part_read(4, ...) C ABI and verified full-duplex ADSP/CS35L41/Bolero DMIC/J716fAudio.driver operation (including built-in Voice Memos) under 8-slot/SPI-265 UFS and 25 GiB persistent Data.",
+  "Retained full-duplex ADSP/CS35L41/Bolero DMIC/J716fAudio.driver build integration across scripts/build-j716f-display-keystore.py (UniXNU 0251c95b GopFramebuffer ABI sync) and package/usb/J716fUsbDebugCdc.cpp VM diagnostics.",
 ]
 completion = [
   "ADSP boots reliably on hardware, 4x CS35L41 produce clean stereo output over PRI_MI2S_RX, built-in Bolero DMICs capture clean 48 kHz mono audio over TX_CODEC_DMA_TX_3, and CoreAudio AudioServerPlugIn serves full-duplex iPadOS 17 audio alongside BTAudioHALPlugin.",
@@ -714,6 +718,7 @@ findings = [
   "Fixed scripts/pack-j716f-gpu-addon.py to strip leaked data-reset=1/data-fua=1 defaults from board.toml when assembling --data-persist 2 persistent UFS images (39/39 Python unit tests passing in scripts/ci/test_pack_gpu_addon.py).",
   "Extended scripts/pack-j716f-wifi-overlay.py and scripts/ci/test_pack_wifi_overlay.py to bundle signed iOS 17 Bluetooth userland overlays (QcaBTType0.dylib, patched 21H461 bluetoothd, BlueTool), override com.apple.BlueTool in launchd.plist, and append all CDHashes into trust.json.",
   "Updated scripts/pack-j716f-gpu-addon.py and scripts/ci/test_pack_gpu_addon.py (48/48 Python tests passing) to emit upstream data-persist=1/2 and owner-staged-apps=1 (opt-out --no-owner-staged-apps, opt-in --persistent-adt) for 25 GiB persistent UFS Data and full built-in apps boot images.",
+  "Updated scripts/pack-j716f-gpu-addon.py to emit vm_compressor=4 and vm_max_num_swap_files=8 alongside data-persist=2 (hardware-verified active 128 MiB swapfile with 5.01 GiB RAM and zero respawn storm on TB-J716F).",
 ]
 completion = [
   "Reproducible single-command ./unixnu release packaging with verified boot.img and Data seed.",
@@ -791,6 +796,7 @@ findings = [
   "Added interactive 'rtc', 'rtc.scan', and 'rtc.set' PM8150 RTC diagnostics and expanded 'WCN_BT_SVC' IBS TX/RX wake/ack/sleep counters in J716fUsbDebugCdc.cpp and J716fWcnProbe.cpp.",
   "Added interactive 'adsp', 'adsp.survey', 'adsp.boot', 'audio.amp', 'audio.tone', 'audio.svc', and 'audio.mic [0..3]' ADSP/CS35L41/Bolero DMIC/CoreAudio HAL telemetry commands to J716fUsbDebugCdc.cpp.",
   "Extended J716fUsbDebugCdc.cpp 'status' output with live upstream ShengUfs-converged UFS slot/IRQ/error counters (native_ufs_stats_text) and staged_system_apps union / LaunchServices status (APPS: union/staged/ls).",
+  "Added patches/xnu/j716f-vm-exit-diag.patch and interactive 'vm' / 'procs' commands in package/usb/J716fUsbDebugCdc.cpp to report outside-RAM adoption, compressor/swapfile counts, jetsam/exit totals, and per-process resident footprints live over COM9.",
 ]
 completion = [
   "Reliable kernel log capture through root mount and early userland bring-up.",

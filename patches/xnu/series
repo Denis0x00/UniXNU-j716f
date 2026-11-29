@@ -8,3 +8,5 @@ j716f-apfs-root-probe.patch
 j716f-skip-setup.patch
 j716f-staged-apps-union.patch
 j716f-wifi-launchd-cache.patch
+j716f-window-outside-memory-adoption.patch
+j716f-vm-exit-diag.patch

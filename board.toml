@@ -142,11 +142,11 @@ chip_id = "8011"
 unique_chip_id = "required"
 psci_method = "smc"
 packed_data_ramdisk = true
-# 4.25 GiB (4352 MiB) contiguous inside merged uefi-j716f High RAM (0xD0000000..0x1F8000000, 4736 MiB),
-# leaving 384 MiB headroom for DarwinBoot 2 MiB alignment and temporary loader allocations;
-# remaining free conventional DRAM outside the owned window (High RAM tail + Low RAM 0/1) is exported
-# via darwinboot-memory-outside for the dedicated Write-Combined GPU VRAM pool.
-owned_memory_size = 0x110000000
+# 4.50 GiB (4608 MiB) contiguous inside merged uefi-j716f High RAM (0xD0000000..0x1F8000000, 4736 MiB),
+# leaving 128 MiB headroom for DarwinBoot 2 MiB alignment and temporary loader allocations;
+# remaining free conventional DRAM below gPhysBase (Low RAM 0/1 + DXE Heap, less 64 MiB WCN DMA arena)
+# is exported via darwinboot-memory-outside and adopted directly into XNU VM (~5.0 GiB total usable RAM).
+owned_memory_size = 0x120000000
 owned_memory_outside_ranges = 8
 
 [adt.product.string]

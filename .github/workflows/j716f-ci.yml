@@ -208,7 +208,7 @@ jobs:
           from unixnu import devicetree
 
           board = tomllib.loads(Path('device/board.toml').read_text(encoding='utf-8'))
-          assert board['payload']['adt']['owned_memory_size'] == 0x110000000, (
+          assert board['payload']['adt']['owned_memory_size'] == 0x120000000, (
               f"Unexpected owned_memory_size: {board['payload']['adt']['owned_memory_size']:#x}"
           )
           adt = devicetree.generate(

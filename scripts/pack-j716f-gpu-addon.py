@@ -200,6 +200,11 @@ def default_phase4b_kernel_args(
     else:
         # Upstream ShengUfs-converged persistent Data boot-arg.
         args.append(f"data-persist={data_persist}")
+        if data_persist == 2:
+            # Enable active VM compressor swap on the 25 GiB persistent UFS Data volume
+            # (/private/var/vm/swapfile0..7, up to 1 GiB) so compressor pressure swaps cleanly
+            # instead of starving free RAM or triggering Jetsam respawn storms.
+            args.extend(["vm_compressor=4", "vm_max_num_swap_files=8"])
         if data_reset:
             args.append("data-reset=1")
 
@@ -237,6 +242,12 @@ def default_phase4b_kernel_args(
                 "gpu-import-rw-coherent=1",
                 "lite=1",
                 "disable-watchdogd=1",
+                # Upstream UniXNU-sheng stability / wired-memory / dev-kernel overhead tuning:
+                "kt_fixed_zones=120",
+                "use_contiguous_hint=0",
+                "sched_preemption_disable_debug_mode=0",
+                "interrupt-masked-debug-mode=0",
+                "validation_disables=0x11040",
             ]
         )
     if extra_args:

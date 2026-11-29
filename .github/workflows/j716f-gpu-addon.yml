@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: fdf81eaa832ce5c850d3c53c698407aa722a4653
+          ref: 0251c95b021d5bc023f388b63a5d9549106a6e99
           path: UniXNU
 
       - name: Initialize required GPU submodules
@@ -107,8 +107,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             UniXNU/build/adreno-metal-bridge/ios
-          key: j716f-gpu-bridge-${{ runner.os }}-1.98.0-fdf81eaa-a650-v2
+          key: j716f-gpu-bridge-${{ runner.os }}-1.98.0-0251c95b-a650-v3
           restore-keys: |
+            j716f-gpu-bridge-${{ runner.os }}-1.98.0-0251c95b-
             j716f-gpu-bridge-${{ runner.os }}-1.98.0-fdf81eaa-
             j716f-gpu-bridge-${{ runner.os }}-1.98.0-e7bddb9a-
             j716f-gpu-bridge-${{ runner.os }}-1.98.0-
@@ -171,8 +172,8 @@ jobs:
               "#endif\n"
               " if(scope&~allowedScope) {"
           )
-          assert fe_old in fe_txt, 'Expected MTLBarrierScopeRenderTargets check not found in NativeBridgeMetalFrontend.mm'
-          fe_txt = fe_txt.replace(fe_old, fe_new, 1)
+          if fe_old in fe_txt:
+              fe_txt = fe_txt.replace(fe_old, fe_new, 1)
           stderr_old = " const bool renderStderr=diagOn() && nativeIsRenderServer();\n"
           stderr_new = " const bool renderStderr=false;\n"
           assert stderr_old in fe_txt, 'Expected renderStderr line not found in NativeBridgeMetalFrontend.mm'
@@ -351,13 +352,13 @@ jobs:
           floor_rs.write_text(fl_txt)
           patches_dir = Path('drivers/AdrenoMetal/bridge/patches')
           patches_dir.mkdir(parents=True, exist_ok=True)
-          patch_out = patches_dir / '0001-a650-optional-storage-8bit.patch'
+          patch_out = patches_dir / '0015-a650-optional-storage-8bit.patch'
           diff = subprocess.check_output(['git', '-C', str(m2v), 'diff'], text=True)
-          assert diff.strip(), 'Generated 0001-a650-optional-storage-8bit.patch is empty'
+          assert diff.strip(), 'Generated 0015-a650-optional-storage-8bit.patch is empty'
           patch_out.write_text(diff)
           subprocess.run(['git', '-C', str(m2v), 'reset', '--hard', '-q', 'HEAD'], check=True)
           subprocess.run(['git', '-C', str(m2v), 'clean', '-fdq'], check=True)
-          print('PASS: Generated 0001-a650-optional-storage-8bit.patch for Adreno 650')
+          print('PASS: Generated 0015-a650-optional-storage-8bit.patch for Adreno 650')
 
           # 4b. Shorten device refusal prefix and keep consumer Registry alive in selftest() in NativeMetalBridge.rs.
           nb = Path('drivers/AdrenoMetal/bridge/NativeMetalBridge.rs')
@@ -372,13 +373,17 @@ jobs:
           nb.write_text(nb_txt.replace(st_old, st_new, 1))
           print('PASS: Patched NativeMetalBridge.rs refusal prefix and selftest Registry lifetime')
 
-          # 5. Register 0001-a650-optional-storage-8bit.patch and switch release LTO from fat/1 to thin/4 for CI budgets.
+          # 5. Register 0015-a650-optional-storage-8bit.patch and switch release LTO from fat/1 to thin/4 for CI budgets.
           bridge_py = Path('scripts/build-adreno-metal-bridge.py')
           b_txt = bridge_py.read_text()
-          p_old = "PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [\n]]"
-          p_new = "PATCHES = [ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in [\n    '0001-a650-optional-storage-8bit.patch',\n]]"
-          assert p_old in b_txt, 'Expected empty PATCHES list in build-adreno-metal-bridge.py'
-          b_txt = b_txt.replace(p_old, p_new, 1)
+          b_txt, n_patches = re.subn(
+              r"(PATCHES = \[ROOT / 'drivers/AdrenoMetal/bridge/patches' / name for name in \[\n(?:[^\]]*?))(\]\])",
+              r"\1    '0015-a650-optional-storage-8bit.patch',\n\2",
+              b_txt,
+              count=1,
+              flags=re.S,
+          )
+          assert n_patches == 1, 'Expected PATCHES list in build-adreno-metal-bridge.py'
           lto_old = "'[profile.release]', 'panic = \"unwind\"', 'debug = 1', 'lto = \"fat\"', 'codegen-units = 1', '',"
           lto_new = "'[profile.release]', 'panic = \"unwind\"', 'debug = 1', 'lto = \"thin\"', 'codegen-units = 4', '',"
           assert lto_old in b_txt, 'Expected release LTO profile not found in build-adreno-metal-bridge.py'

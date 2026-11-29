@@ -98,12 +98,24 @@ extern volatile uint32_t native_adreno_import_rw_coherent __attribute__((weak));
 extern volatile uint32_t native_adreno_walk_coherent[3] __attribute__((weak));
 extern volatile uint32_t native_adreno_coherent_skips[4] __attribute__((weak));
 extern IOReturn native_adreno_pool_add(uint64_t physical, uint64_t bytes) __attribute__((weak));
+extern uint32_t ml_outside_memory_pages __attribute__((weak));
+extern uint32_t ml_outside_memory_refused __attribute__((weak));
+extern uint64_t j716f_outside_wcn_dma_base __attribute__((weak));
+extern uint64_t j716f_outside_wcn_dma_size __attribute__((weak));
 
 static uint64_t gJ716fWcnDmaPa = 0ULL;
 static uint64_t gJ716fWcnDmaBytes = 0ULL;
 
 extern "C" bool j716f_wcn_dma_arena(uint64_t *outPa, uint64_t *outBytes) {
-    if (!gJ716fWcnDmaPa || !gJ716fWcnDmaBytes) return false;
+    if (!gJ716fWcnDmaPa || !gJ716fWcnDmaBytes) {
+        if (&j716f_outside_wcn_dma_base && &j716f_outside_wcn_dma_size &&
+            j716f_outside_wcn_dma_base && j716f_outside_wcn_dma_size) {
+            gJ716fWcnDmaPa = j716f_outside_wcn_dma_base;
+            gJ716fWcnDmaBytes = j716f_outside_wcn_dma_size;
+        } else {
+            return false;
+        }
+    }
     if (outPa) *outPa = gJ716fWcnDmaPa;
     if (outBytes) *outBytes = gJ716fWcnDmaBytes;
     return true;
@@ -1659,12 +1671,26 @@ void runMode10And11Kmd() {
         }
     }
 
+    /* Pick up early-reserved 64 MiB <4 GiB WCN DMA arena from arm_vm_outside_init() if present. */
+    if (!gJ716fWcnDmaBytes && &j716f_outside_wcn_dma_base && &j716f_outside_wcn_dma_size &&
+        j716f_outside_wcn_dma_base && j716f_outside_wcn_dma_size) {
+        gJ716fWcnDmaPa = j716f_outside_wcn_dma_base;
+        gJ716fWcnDmaBytes = j716f_outside_wcn_dma_size;
+        IOLog("[J716F gpu] using early-reserved WCN 32-bit DMA arena 0x%llx + 0x%llx\n",
+              static_cast<unsigned long long>(gJ716fWcnDmaPa),
+              static_cast<unsigned long long>(gJ716fWcnDmaBytes));
+    }
+
     /* Register unused TB-J716F UEFI DRAM strictly outside XNU's owned window as dedicated
-     * Write-Combined GPU VRAM pool via /chosen/darwinboot-memory-outside (populated by
-     * DarwinBoot after ExitBootServices). Never hardcode 0xD0000000 when XNU's owned window
-     * starts at 0xD0000000 (Stage B 4.25 GiB merged High RAM). */
+     * Write-Combined GPU VRAM pool via /chosen/darwinboot-memory-outside, EXCEPT when XNU has
+     * already adopted outside DRAM into VM (ml_outside_memory_pages > 0, matching UniXNU-sheng
+     * GpuMemoryPool.cpp) or when owned-coherent BOs are enabled (which bypass WC pool anyway). */
     bool poolActive = false;
-    if (native_adreno_pool_add) {
+    const uint32_t adoptedOutsidePages = &ml_outside_memory_pages ? ml_outside_memory_pages : 0u;
+    if (adoptedOutsidePages > 0u) {
+        IOLog("[J716F gpu] pool skipped: XNU adopted %u outside pages (%u MiB) into VM\n",
+              adoptedOutsidePages, adoptedOutsidePages >> 8);
+    } else if (native_adreno_pool_add) {
         unsigned poolMode = 2u;
         PE_parse_boot_argn("gpu-pool", &poolMode, sizeof(poolMode));
         if (poolMode != 0u) {

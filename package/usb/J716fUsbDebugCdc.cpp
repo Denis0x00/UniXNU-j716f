@@ -89,6 +89,10 @@ extern unsigned int vm_page_active_count __attribute__((weak_import));
 extern unsigned int vm_page_inactive_count __attribute__((weak_import));
 extern unsigned int vm_page_speculative_count __attribute__((weak_import));
 extern unsigned int vm_page_purgeable_count __attribute__((weak_import));
+extern unsigned int memorystatus_available_pages __attribute__((weak_import));
+extern uint32_t ml_outside_memory_pages __attribute__((weak_import));
+extern uint32_t ml_outside_memory_refused __attribute__((weak_import));
+extern void j716f_vm_diag_read(uint64_t out[20]) __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_header __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_gpt __attribute__((weak_import));
@@ -118,6 +122,98 @@ extern volatile int j716f_buttons_error __attribute__((weak_import));
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_events = 0;
 volatile uint32_t j716f_usb_configured = 0;
+
+struct J716fProcExitStat {
+    char name[24];
+    uint32_t count;
+    int32_t last_pid;
+    int32_t last_rv;
+    uint32_t last_ns;
+    uint64_t last_code;
+    uint32_t last_csflags;
+    uint64_t last_ms;
+};
+
+struct J716fProcExitRecent {
+    uint64_t ms;
+    int32_t pid;
+    int32_t rv;
+    uint32_t ns;
+    uint64_t code;
+    uint32_t csflags;
+    char name[24];
+};
+
+static volatile uint32_t gProcExitLock = 0;
+static volatile uint64_t gProcExitTotal = 0;
+static J716fProcExitStat gProcExitStats[48] = {};
+static J716fProcExitRecent gProcExitRecent[24] = {};
+static uint32_t gProcExitRecentHead = 0;
+
+static uint64_t procExitNowMs(void) {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000ULL;
+}
+
+void j716f_record_process_exit(int pid, const char *name, int rv,
+                               uint32_t ns, uint64_t code, uint32_t csflags) {
+    __atomic_add_fetch(&gProcExitTotal, 1ULL, __ATOMIC_RELAXED);
+    if (!name || !name[0]) name = "?";
+    /* Bounded spin so we never block exit path even under heavy contention. */
+    unsigned spins = 0;
+    while (__atomic_exchange_n(&gProcExitLock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        if (++spins >= 4096u) return;
+        __asm__ volatile("yield" ::: "memory");
+    }
+    const uint64_t ms = procExitNowMs();
+    int found = -1;
+    int empty = -1;
+    int minIdx = 0;
+    uint32_t minCnt = 0xFFFFFFFFu;
+    for (int i = 0; i < 48; ++i) {
+        if (gProcExitStats[i].count == 0u) {
+            if (empty < 0) empty = i;
+            continue;
+        }
+        if (strncmp(gProcExitStats[i].name, name, sizeof(gProcExitStats[i].name) - 1u) == 0) {
+            found = i;
+            break;
+        }
+        if (gProcExitStats[i].count < minCnt) {
+            minCnt = gProcExitStats[i].count;
+            minIdx = i;
+        }
+    }
+    const int slot = (found >= 0) ? found : (empty >= 0 ? empty : minIdx);
+    J716fProcExitStat &st = gProcExitStats[slot];
+    if (found < 0) {
+        strncpy(st.name, name, sizeof(st.name) - 1u);
+        st.name[sizeof(st.name) - 1u] = '\0';
+        st.count = 1u;
+    } else {
+        st.count++;
+    }
+    st.last_pid = pid;
+    st.last_rv = rv;
+    st.last_ns = ns;
+    st.last_code = code;
+    st.last_csflags = csflags;
+    st.last_ms = ms;
+
+    J716fProcExitRecent &rc = gProcExitRecent[gProcExitRecentHead % 24u];
+    gProcExitRecentHead++;
+    rc.ms = ms;
+    rc.pid = pid;
+    rc.rv = rv;
+    rc.ns = ns;
+    rc.code = code;
+    rc.csflags = csflags;
+    strncpy(rc.name, name, sizeof(rc.name) - 1u);
+    rc.name[sizeof(rc.name) - 1u] = '\0';
+
+    __atomic_store_n(&gProcExitLock, 0u, __ATOMIC_RELEASE);
+}
 }
 
 namespace {
@@ -640,9 +736,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-J716F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime cpufreq battery rtc rtc.scan backlight bl dpu gpu smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime vm procs cpufreq battery rtc rtc.scan backlight bl dpu gpu smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status cpufreq battery rtc rtc.scan backlight|bl [0..2047] [hs|lp] dpu gpu smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status vm procs cpufreq battery rtc rtc.scan backlight|bl [0..2047] [hs|lp] dpu gpu smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -665,15 +761,52 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             j716f_rtc_snapshot(buf, sizeof(buf));
             s.reply.writeStr(buf);
         }
-        snprintf(buf, sizeof(buf),
-                 "[usb] VM: free=%uM wire=%uM act=%uM inact=%uM spec=%uM purg=%uM\r\n",
-                 (&vm_page_free_count ? vm_page_free_count : 0u) >> 8,
-                 (&vm_page_wire_count ? vm_page_wire_count : 0u) >> 8,
-                 (&vm_page_active_count ? vm_page_active_count : 0u) >> 8,
-                 (&vm_page_inactive_count ? vm_page_inactive_count : 0u) >> 8,
-                 (&vm_page_speculative_count ? vm_page_speculative_count : 0u) >> 8,
-                 (&vm_page_purgeable_count ? vm_page_purgeable_count : 0u) >> 8);
-        s.reply.writeStr(buf);
+        if (&j716f_vm_diag_read) {
+            uint64_t v[20] = {};
+            j716f_vm_diag_read(v);
+            const uint32_t availM = (&memorystatus_available_pages ? memorystatus_available_pages : 0u) >> 8;
+            const uint32_t outM = (&ml_outside_memory_pages ? ml_outside_memory_pages : 0u) >> 8;
+            const uint32_t outRef = &ml_outside_memory_refused ? ml_outside_memory_refused : 0u;
+            const uint64_t swapAllocM = (v[15] * v[17]) >> 20;
+            const uint64_t swapUsedM = (v[16] * v[17]) >> 20;
+            snprintf(buf, sizeof(buf),
+                     "[usb] VM: tot=%lluM free=%lluM wire=%lluM act=%lluM inact=%lluM spec=%lluM comp=%lluM throt=%lluM sec=%lluM purg=%lluM avail=%uM out=%uM(ref=%u)\r\n",
+                     static_cast<unsigned long long>(v[0] >> 20),
+                     static_cast<unsigned long long>(v[1] >> 8),
+                     static_cast<unsigned long long>(v[2] >> 8),
+                     static_cast<unsigned long long>(v[3] >> 8),
+                     static_cast<unsigned long long>(v[4] >> 8),
+                     static_cast<unsigned long long>(v[5] >> 8),
+                     static_cast<unsigned long long>(v[7] >> 8),
+                     static_cast<unsigned long long>(v[8] >> 8),
+                     static_cast<unsigned long long>(v[9] >> 8),
+                     static_cast<unsigned long long>(v[6] >> 8),
+                     availM, outM, outRef);
+            s.reply.writeStr(buf);
+            snprintf(buf, sizeof(buf),
+                     "[usb] VM2: cmode=%lld swap=%lld/%lld(%lluM/%lluM) int=%lluM ext=%lluM cln=%lluM kc=%lluM exits=%llu\r\n",
+                     static_cast<long long>(v[12]),
+                     static_cast<long long>(v[13]),
+                     static_cast<long long>(v[14]),
+                     static_cast<unsigned long long>(swapUsedM),
+                     static_cast<unsigned long long>(swapAllocM),
+                     static_cast<unsigned long long>(v[18] >> 8),
+                     static_cast<unsigned long long>(v[19] >> 8),
+                     static_cast<unsigned long long>(v[10] >> 8),
+                     static_cast<unsigned long long>(v[11] >> 8),
+                     static_cast<unsigned long long>(__atomic_load_n(&gProcExitTotal, __ATOMIC_RELAXED)));
+            s.reply.writeStr(buf);
+        } else {
+            snprintf(buf, sizeof(buf),
+                     "[usb] VM: free=%uM wire=%uM act=%uM inact=%uM spec=%uM purg=%uM\r\n",
+                     (&vm_page_free_count ? vm_page_free_count : 0u) >> 8,
+                     (&vm_page_wire_count ? vm_page_wire_count : 0u) >> 8,
+                     (&vm_page_active_count ? vm_page_active_count : 0u) >> 8,
+                     (&vm_page_inactive_count ? vm_page_inactive_count : 0u) >> 8,
+                     (&vm_page_speculative_count ? vm_page_speculative_count : 0u) >> 8,
+                     (&vm_page_purgeable_count ? vm_page_purgeable_count : 0u) >> 8);
+            s.reply.writeStr(buf);
+        }
         snprintf(buf, sizeof(buf),
                  "[usb] FB: stage=%u frames=%u swap=%u/%u xfer=%u clients=%u fb_gpu=%u gop_gpu=%llu/%llu ab=%llu fb=%u\r\n",
                  &j716f_legacy_stage ? j716f_legacy_stage : 0u,
@@ -725,6 +858,105 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                  &j716f_buttons_mask ? j716f_buttons_mask : 0u,
                  &j716f_buttons_changes ? j716f_buttons_changes : 0u);
         s.reply.writeStr(buf);
+    } else if (strEq(raw, "vm")) {
+        if (&j716f_vm_diag_read) {
+            uint64_t v[20] = {};
+            j716f_vm_diag_read(v);
+            const uint32_t availM = (&memorystatus_available_pages ? memorystatus_available_pages : 0u) >> 8;
+            const uint32_t outP = &ml_outside_memory_pages ? ml_outside_memory_pages : 0u;
+            const uint32_t outRef = &ml_outside_memory_refused ? ml_outside_memory_refused : 0u;
+            const uint64_t sumM = (v[1] + v[2] + v[3] + v[4] + v[5] + v[7] + v[8] + v[9]) >> 8;
+            const uint64_t swapAllocM = (v[15] * v[17]) >> 20;
+            const uint64_t swapUsedM = (v[16] * v[17]) >> 20;
+            snprintf(buf, sizeof(buf),
+                     "[usb] VM: tot=%lluM sum=%lluM free=%lluM wire=%lluM act=%lluM inact=%lluM spec=%lluM comp=%lluM throt=%lluM sec=%lluM purg=%lluM avail=%uM\r\n",
+                     static_cast<unsigned long long>(v[0] >> 20),
+                     static_cast<unsigned long long>(sumM),
+                     static_cast<unsigned long long>(v[1] >> 8),
+                     static_cast<unsigned long long>(v[2] >> 8),
+                     static_cast<unsigned long long>(v[3] >> 8),
+                     static_cast<unsigned long long>(v[4] >> 8),
+                     static_cast<unsigned long long>(v[5] >> 8),
+                     static_cast<unsigned long long>(v[7] >> 8),
+                     static_cast<unsigned long long>(v[8] >> 8),
+                     static_cast<unsigned long long>(v[9] >> 8),
+                     static_cast<unsigned long long>(v[6] >> 8),
+                     availM);
+            s.reply.writeStr(buf);
+            snprintf(buf, sizeof(buf),
+                     "[usb] VM2: cmode=%lld swap=%lld/%lld(%lluM/%lluM segs=%llu/%llu) out=%u(%uM) ref=%u int=%lluM ext=%lluM cln=%lluM kc=%lluM\r\n",
+                     static_cast<long long>(v[12]),
+                     static_cast<long long>(v[13]),
+                     static_cast<long long>(v[14]),
+                     static_cast<unsigned long long>(swapUsedM),
+                     static_cast<unsigned long long>(swapAllocM),
+                     static_cast<unsigned long long>(v[16]),
+                     static_cast<unsigned long long>(v[15]),
+                     outP, outP >> 8, outRef,
+                     static_cast<unsigned long long>(v[18] >> 8),
+                     static_cast<unsigned long long>(v[19] >> 8),
+                     static_cast<unsigned long long>(v[10] >> 8),
+                     static_cast<unsigned long long>(v[11] >> 8));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] VM: diag reader unavailable\r\n");
+        }
+    } else if (strEq(raw, "procs")) {
+        J716fProcExitStat snap[48] = {};
+        J716fProcExitRecent rec[24] = {};
+        uint32_t head = 0;
+        const uint64_t total = __atomic_load_n(&gProcExitTotal, __ATOMIC_RELAXED);
+        unsigned spins = 0;
+        bool locked = false;
+        while (__atomic_exchange_n(&gProcExitLock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+            if (++spins >= 8192u) break;
+            __asm__ volatile("yield" ::: "memory");
+        }
+        if (spins < 8192u) {
+            locked = true;
+            memcpy(snap, gProcExitStats, sizeof(snap));
+            memcpy(rec, gProcExitRecent, sizeof(rec));
+            head = gProcExitRecentHead;
+            __atomic_store_n(&gProcExitLock, 0u, __ATOMIC_RELEASE);
+        }
+        snprintf(buf, sizeof(buf), "[usb] PROCS: total_exits=%llu locked=%u\r\n",
+                 static_cast<unsigned long long>(total), locked ? 1u : 0u);
+        s.reply.writeStr(buf);
+        /* Sort copy descending by count (simple selection top-20). */
+        for (int pass = 0; pass < 20; ++pass) {
+            int best = -1;
+            for (int i = pass; i < 48; ++i) {
+                if (snap[i].count == 0u) continue;
+                if (best < 0 || snap[i].count > snap[best].count) best = i;
+            }
+            if (best < 0) break;
+            if (best != pass) {
+                J716fProcExitStat tmp = snap[pass];
+                snap[pass] = snap[best];
+                snap[best] = tmp;
+            }
+            const J716fProcExitStat &e = snap[pass];
+            snprintf(buf, sizeof(buf),
+                     "[usb] PROC[%02d]: %-20s cnt=%u pid=%d rv=0x%x(sig=%d) ns=%u code=0x%llx cs=0x%x t=%llu.%03llus\r\n",
+                     pass, e.name, e.count, e.last_pid, e.last_rv, e.last_rv & 0x7f,
+                     e.last_ns, static_cast<unsigned long long>(e.last_code), e.last_csflags,
+                     static_cast<unsigned long long>(e.last_ms / 1000ULL),
+                     static_cast<unsigned long long>(e.last_ms % 1000ULL));
+            s.reply.writeStr(buf);
+        }
+        const uint32_t shown = head < 12u ? head : 12u;
+        for (uint32_t k = 0; k < shown; ++k) {
+            const uint32_t idx = (head - shown + k) % 24u;
+            const J716fProcExitRecent &r = rec[idx];
+            snprintf(buf, sizeof(buf),
+                     "[usb] EXIT[-%02u]: t=%llu.%03llus pid=%d %-20s rv=0x%x(sig=%d) ns=%u code=0x%llx\r\n",
+                     shown - k,
+                     static_cast<unsigned long long>(r.ms / 1000ULL),
+                     static_cast<unsigned long long>(r.ms % 1000ULL),
+                     r.pid, r.name, r.rv, r.rv & 0x7f, r.ns,
+                     static_cast<unsigned long long>(r.code));
+            s.reply.writeStr(buf);
+        }
     } else if (strEq(raw, "cpufreq") || strEq(raw, "cpu.freq")) {
         if (&j716f_cpufreq_snapshot) {
             j716f_cpufreq_snapshot(buf, sizeof(buf));
