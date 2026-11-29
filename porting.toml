@@ -82,6 +82,7 @@ findings = [
   "Updated README.md and porting.toml summary with hardware-verified Stage D1-D4 full-duplex ADSP/CS35L41/Bolero DMIC CoreAudio milestones.",
   "Added patches/xnu/j716f-staged-apps-union.patch to patches/xnu/series and verified its staging in .github/workflows/j716f-ci.yml alongside updated README.md documentation for 8-slot/SPI-265 UFS, 25 GiB persistent Data, and full built-in apps.",
   "Raised board.toml owned_memory_size to 4.5 GiB (0x120000000), added patches/xnu/j716f-window-outside-memory-adoption.patch (+525 MiB outside-RAM adoption reserving 64 MiB WCN DMA @ 0x97800000 for 5.01 GiB total XNU RAM) and patches/xnu/j716f-vm-exit-diag.patch (swap kick + /private/var/vm + exit telemetry) to patches/xnu/series, and synced .github/workflows/j716f-gpu-addon.yml to upstream UniXNU 0251c95b (M5.0 unified GPU/Turnip/bridge patches).",
+  "Updated .github/workflows/j716f-ci.yml GopFramebuffer regression step to run upstream 96c1834 check-console-handoff.py, test_snapshot_pin.cpp, and test_scan_return.cpp under ASan/UBSan.",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository.",
@@ -497,6 +498,7 @@ findings = [
   "Expanded the reserved <4 GiB WCN DMA arena in J716fGpuProbe.cpp from 16 MiB to 64 MiB (0x97800000 + 0x4000000) to accommodate QCA6390 amss20.bin BHIe segments, QMI WLFW host memory chunks (6016 KiB DDR + 864 KiB CALDB), and ath11k CE/DP rings while retaining 931200 KiB (~909.4 MiB) for Adreno 650 WC VRAM.",
   "Updated .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU fdf81eaa832c (AdrenoMetal 85832c3a PR #74 16-byte IOSurface row alignment + GopFramebuffer 0fcda4f1) with all 14 iOS 17 / A650 patch anchors verified intact.",
   "Adapted package/gpu/J716fGpuProbe.cpp to skip outside-RAM GPU VRAM pool registration once XNU adopts outside RAM (keeping 64 MiB WCN DMA @ 0x97800000 reserved) and synced .github/workflows/j716f-gpu-addon.yml to upstream UniXNU 0251c95b (AdrenoMetal a4f768f + M5.0 compact 4 MiB m2v slabs + WebKit.GPU OODMEM sysctl fix + Turnip BO cache trim, registering 0015-a650-optional-storage-8bit.patch after upstream 0001..0014).",
+  "Implemented NativeAdrenoRing::nudgePreemptYield(uint32_t) in package/gpu/J716fA650Ring.cpp to match upstream Adreno740 18384cb NativeAdrenoSubmit::driveSwitch ABI.",
 ]
 completion = [
   "Adreno 650 GMU cold-start, ArmSmmu4K GPU/GMU contexts, CP/zap shader bring-up, full A650 KMD (Phase 3b + 4a), AdrenoMetal/Turnip 3D acceleration (Phase 4b), and smooth fb-gpu=1 + RW-coherent GPU scanout on persistent Data (Phase 4c).",

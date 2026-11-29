@@ -36,6 +36,8 @@ enum : uint32_t {
     RingSmmuTableUpdate = 0x53,
     RingSetProtectedMode = 0x5f,
     RingSetMarker = 0x65,
+    RingContextSwitchYield = 0x6b,
+    RingYieldWords = 5,
     RingAlwaysOnCounter = 0x0980,
     RingPerfctrSramInit = 0x050e,
     RingPerfctrSramInitStatus = 0x050f,
@@ -374,6 +376,34 @@ IOReturn NativeAdrenoRing::restart(uint32_t completed)
 }
 
 IOReturn NativeAdrenoRing::restartSecondary(uint32_t) { return kIOReturnUnsupported; }
+
+IOReturn NativeAdrenoRing::nudgePreemptYield(uint32_t hw_wptr)
+{
+    if (!attached_ || poisoned_ || !preempt_) return kIOReturnNotReady;
+    const uint32_t size_words = (uint32_t)(ring_bytes_ / 4), mask = size_words - 1;
+    if (hw_wptr >= size_words) return kIOReturnBadArgument;
+    if (next_ != hw_wptr) {
+        if (io_.barrier(io_.cookie)) return poison();
+        if (writeWptr(next_)) return kIOReturnIOError;
+        restore_wptr_ = false;
+        return kIOReturnSuccess;
+    }
+    uint32_t rptr = 0;
+    IOReturn status = readRptr(&rptr);
+    if (status) return status;
+    const uint32_t used = (next_ - rptr) & mask;
+    if (RingYieldWords + 8 > size_words - used) return kIOReturnNoResources;
+    uint32_t words[RingYieldWords] = {0};
+    const uint32_t floor[4] = {0, 0, 1, 0};
+    if (packet(words, 0, RingContextSwitchYield, floor, 4) != RingYieldWords) return poison();
+    for (uint32_t i = 0; i < RingYieldWords; ++i) ring_[(next_ + i) & mask] = words[i];
+    const uint32_t end = (next_ + RingYieldWords) & mask;
+    if (cache_.publish(cache_.cookie, ring_, ring_bytes_) || io_.barrier(io_.cookie)) return poison();
+    if (writeWptr(end)) return kIOReturnIOError;
+    next_ = end;
+    restore_wptr_ = false;
+    return kIOReturnSuccess;
+}
 
 uint32_t NativeAdrenoRing::timeline(uint32_t fence, uint64_t *start, uint64_t *end)
 {

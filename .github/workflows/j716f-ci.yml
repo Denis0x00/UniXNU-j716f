@@ -422,9 +422,15 @@ jobs:
             -o "$OUT/test_audio"
           "$OUT/test_audio"
 
-      - name: Run upstream GopFramebuffer fence-wait sanitizer regression check
+      - name: Run upstream GopFramebuffer sanitizer regression checks
         run: |
-          (cd unixnu/drivers/GopFramebuffer && python3 Test/check-fence-wait.py)
+          set -euo pipefail
+          cd unixnu/drivers/GopFramebuffer
+          python3 Test/check-console-handoff.py
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -I. Test/test_snapshot_pin.cpp -o "$RUNNER_TEMP/test_snapshot_pin"
+          "$RUNNER_TEMP/test_snapshot_pin"
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -I. Test/test_scan_return.cpp -o "$RUNNER_TEMP/test_scan_return"
+          "$RUNNER_TEMP/test_scan_return"
 
       - name: Validate structured porting.toml against official UniXNU schema
         run: |
