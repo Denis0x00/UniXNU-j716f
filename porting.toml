@@ -548,6 +548,7 @@ findings = [
   "Hardware-verified Stage C4b-2a Linux v7.0.14 ath11k + mac80211/cfg80211 + en0 Apple80211 bridge on TB-J716F over COM9 (package/wireless/ath11k/*, J716fWifiStack.cpp, J716fWifiNet.cpp, scripts/build-j716f-ath11k-wifi.py, wcn.wifi.stack + wcn.wifi.scan): compiled 110 freestanding arm64-apple-ios17.0 objects (_nwk symbol isolation, 0 missing XNU symbols), booted QCA6390 through MHI/BHIe/QRTR/QMI/CE/HAL/HTC/WMI into ieee80211_register_hw in ~1.1 s with SM8250 PCIe0 DesignWare iMSI GIC SPI 141 attached (att=1 rc=0, 466 hardware MSIs, 39.7 MiB / 64 MiB DMA peak, 0 failures, 102 supported channels), published en0 (IO80211Interface, 219+ live iPadOS 17.7.11 wifid Apple80211 ioctls), and scanned 18 live 2.4 GHz (2412-2472 MHz) and 5 GHz (5240/5805 MHz) nearby access points.",
   "Hardware-verified Stage C4b-2b live Wi-Fi 6 WPA2/DHCP internet on TB-J716F (wpa_supplicant 2.12 via org.unixnu.wifi.control + Settings -> Wi-Fi auto-join): en0 associated cleanly and acquired DHCP IPv4/DNS with persistent network credentials across reboots.",
   "Hardware-verified Stage C3b-2 native iPadOS 17.7.11 Bluetooth 5.2 end-to-end on TB-J716F (j716f-bt=1, QCA6390 htbtfw20.tlv + htnv20.bin at 3.2 Mbps): implemented full QCA IBS host TX/RX wake/sleep state machine (0xFD/0xFC/0xFE), switched GENI UART6 FIFO polling RX to 1-byte packing (RX_PACK0=0xF) with HW RTS/CTS to eliminate partial-word stale stalls on 13-byte Read_BD_ADDR and 1-byte IBS replies, persisted deterministic BD_ADDR (2e:14:77:d6:f2:60) in NVM Tag 2 and 0xFC14, and verified single-PID bluetoothd/BlueTool + QcaBTType0.dylib initialization, live BLE extended scan (0x2041/0x2042), and Classic Bluetooth pairing and connection to a XiaoAi speaker (326 TX / 1129 RX frames, 45/45 symmetric IBS wake/ack) coexisting with Wi-Fi, RTC, and Adreno GPU.",
+  "Extended j716f-wifi-launchd-cache.patch and pack-j716f-wifi-overlay.py (--audio-hal-dir) to union-mount J716fAudio.driver over /System/Library/Audio/Plug-Ins/HAL while verifying BTAudioHALPlugin.driver stays visible and loads alongside built-in speakers.",
 ]
 completion = [
   "Working QCA6390 Bluetooth and Wi-Fi connectivity under iPadOS.",
@@ -575,7 +576,7 @@ result = "Hardware-verified QCA6390 v2.0 BT HCI (soc_id=0x400a0200) and PCIe0 Ge
 
 [[area]]
 id = "audio"
-status = "implemented"
+status = "device-verified"
 components = []
 paths = [
   "configs/j716f_defconfig",
@@ -602,25 +603,36 @@ procedure = [
 findings = [
   "Extracted full TB-J716F audio topology from stock DTB0+DTBO1, NON-HLOS.bin FAT16, and vendor mixer_paths_mtp.xml: 4x CS35L41 (SPK1..SPK4 @ 0x40..0x43 on i2c@990000) play 2-channel 48 kHz I2S over Primary MI2S (PRI_MI2S_RX 0x1000, SD1, GPIO 138..141) via QDSP6 APR v2 (apr_audio_svc), while stock signed split firmware (/image/adsp.mdt + .b00..b18) lives directly on UFS LUN 4 modem_a.",
   "Implemented Stage D1/D2 audio stack under package/audio/: zero-allocation read-only GPT+FAT16 LUN 4 firmware reader (J716fFat16.c), reused Qualcomm SMEM/SMP2P/GLINK/QMP/MDT IPC modules, 4x CS35L41 direct ASP-to-DAC register state machine (J716fCs35l41.c, bypassing Halo DSP .wmfw), QDSP6 APR v2 Q6AFE/Q6ADM/Q6ASM encoder/decoder + fixed-point stereo sine tone generator (J716fQ6Apr.c), IOKit bring-up driver (J716fAdspProbe.cpp), read-only j716f_ufs_read_lun4() export in R41Entry.cpp, and COM9 USB Debug commands.",
-  "Hardware-verified Stage D1/D2 audio end-to-end on live TB-J716F over COM9 (audio.amp -> adsp.boot -> audio.tone -> adsp, repeatable back-to-back with zero crash): GENI QUP0 SE4 FIFO I2C identified all 4 Cirrus Logic CS35L41 Rev B2 amplifiers (0x40..0x43, dev=0x00035a40 rev=0xb2 rc=0); UFS LUN 4 modem_a FAT16 loaded all 20 split ADSP pieces (15,160 KiB) and TZ PAS 1 booted ADSP in 102 ms (scm=(0,0x0), smp2p=6, qmp=MAIL, ipcc_irq=197, GLINK apr_audio_svc up); apps_smmu SID 0x1801 pass-through (slot 5 / bank 73) with 36-bit Q6ASM address (pa | 1<<32), AFE_SVC_CMD_SET_PARAM PRI_MI2S_IBIT 1.536 MHz, I2S SD1 stereo, Q6ADM NULL_COPP, and Q6ASM NULL_POPP drove all 4 CS35L41 amplifiers into PUP_DONE|PLL_LOCK (irq=0x01400000) and streamed 18/18 + 18/18 back-to-back PCM test-tone periods cleanly (rx=64 tx=64 wd=36, stg=15 err=0).",
+  "Hardware-verified Stage D1/D2 audio end-to-end on live TB-J716F over COM9 (audio.amp -> adsp.boot -> audio.tone -> adsp, repeatable back-to-back with zero crash): GENI QUP0 SE4 FIFO I2C identified all 4 Cirrus Logic CS35L41 Rev B2 amplifiers (0x40..0x43, dev=0x00035a40 rev=0xb2 rc=0); UFS LUN 4 modem_a FAT16 loaded all 20 split ADSP pieces (15,160 KiB) and TZ PAS 1 booted ADSP in 102 ms (scm=(0,0x0), smp2p=6, qmp=MAIL, ipcc_irq=197, GLINK apr_audio_svc up); apps_smmu SID 0x1801 pass-through (slot 5 / bank 73) with 36-bit Q6ASM address (pa | 1<<32), AFE_SVC_CMD_SET_PARAM PRI_MI2S_IBIT 1.536 MHz, I2S SD1 stereo, Q6ADM NULL_COPP, and Q6ASM NULL_POPP drove all 4 CS35L41 amplifiers into PUP_DONE|PLL_LOCK (irq=0x01400000) and streamed 18/18 + 18/18 back-to-back PCM test-tone periods cleanly (rx=64 tx=64 wd=36, stg=15 err=0) with audible 4-speaker stereo output.",
+  "Hardware-verified Stage D3 native iPadOS 17.7.11 CoreAudio quad-speaker output on live TB-J716F (boot_b with j716f-audio=1 and 4K-signed J716fAudio.driver cdhash 132a710d...): XNU union-mounted /private/var/ngpu/audio onto /System/Library/Audio/Plug-Ins/HAL (stage=5 status=0) while preserving BTAudioHALPlugin.driver; J716fAudio IOService (NativeSandboxGrantProcess=audiomxd,mediaserverd) published at boot (gain=15, smmu=5/73); audiomxd loaded J716fAudio.driver (loads=1, open=1/0, map=2), patched CoreAudio host clock to 19.2 MHz (clk=19200000 rc=0), applied system volume (vol=225), and streamed live iPadOS stereo audio through Q6ASM PRI_MI2S_RX to all 4 CS35L41 amplifiers with 0 late periods, 0 resyncs, and 0 errors (run=1 start=1/0 per=74/70 late=0 resync=0 err=0 peak=4342/361).",
 ]
 completion = [
   "ADSP boots reliably on hardware, 4x CS35L41 produce clean stereo output over PRI_MI2S_RX, and CoreAudio AudioServerPlugIn serves iPadOS 17 audio alongside BTAudioHALPlugin.",
 ]
 limits = [
-  "Stage D1/D2 ADSP PIL boot, 4x CS35L41 direct-ASP playback, and Q6AFE/ADM/ASM PRI_MI2S_RX test-tone playback are hardware-verified on TB-J716F; Stage D3 CoreAudio IOUserClient (J716fAudioService) + J716fAudio.driver HAL plug-in remain next.",
+  "Built-in quad-speaker CoreAudio playback (48 kHz 16-bit stereo via PRI_MI2S_RX + 4x CS35L41) and BTAudioHALPlugin coexistence are hardware-verified; microphone capture (WCD938x / DMIC) and USB-C analog headset remain deferred to Stage D4.",
 ]
 next_action = [
-  "Implement Stage D3 J716fAudioService IOUserClient + continuous Q6ASM playback worker + macOS-built J716fAudio.driver HAL plug-in + XNU HAL union mount preserving BTAudioHALPlugin.",
+  "Optionally add Stage D4 microphone capture (WCD938x SoundWire / DMIC) and USB-C headset support after speaker long-run validation.",
 ]
 [[area.evidence]]
 kind = "source"
 reference = "package/audio/J716fAdspProbe.cpp"
-result = "Stage D1/D2 SM8250 ADSP PIL/SMP2P/GLINK/APR + 4x CS35L41 + PRI_MI2S_RX bring-up driver"
+result = "Stage D1-D3 SM8250 ADSP PIL/SMP2P/GLINK/APR + 4x CS35L41 + continuous Q6ASM CoreAudio service"
+[[area.evidence]]
+kind = "source"
+reference = "hal/J716fAudioPlugIn.c"
+result = "iPadOS 17 CoreAudio AudioServerPlugIn (J716fAudio.driver) connecting to J716fAudio IOService"
 [[area.evidence]]
 kind = "source"
 reference = "package/audio/tests/J716fAudioTest.c"
-result = "Host C11 ASan/UBSan test suite covering GPT+FAT16, CS35L41x4, Q6AFE/ADM/ASM APR v2, and board constants"
+result = "Host C11 ASan/UBSan test suite covering GPT+FAT16, CS35L41x4, Q6AFE/ADM/ASM APR v2, and CoreAudio ABI"
+[[area.evidence]]
+kind = "device"
+reference = "package/audio/J716fAdspProbe.cpp"
+revision = "095cb375aa4649f987bec45c475fb00d263d7eac"
+command = "boot_b with j716f-audio=1 + J716fAudio.driver; python3 scripts/j716f-usb-debug.py --port COM9 exec --no-replay adsp"
+result = "Hardware-verified ADSP 100 ms boot, 4x CS35L41 Rev B2 PUP_DONE|PLL_LOCK, HAL union mount preserving BTAudioHALPlugin, audiomxd load with 19.2 MHz clock patch (clk=19200000 rc=0), and live iPadOS stereo playback (per=74/70 late=0 resync=0 err=0)"
 
 [[area]]
 id = "power"
@@ -769,6 +781,7 @@ findings = [
   "Added interactive 'wcn.bt.svc' (Stage C3b-1 Bluetooth Skywalk pipe status/start) and 'wcn.wifi.qmi' (Stage C4b-1 MHI IPCR QRTR/QMI WLFW handshake) commands to J716fUsbDebugCdc.cpp.",
   "Added interactive 'wcn.wifi.stack' (Stage C4b-2a ath11k + mac80211/cfg80211 + en0 bring-up & telemetry) and 'wcn.wifi.scan' (live 2.4/5 GHz Wi-Fi AP scan) commands to J716fUsbDebugCdc.cpp.",
   "Added interactive 'rtc', 'rtc.scan', and 'rtc.set' PM8150 RTC diagnostics and expanded 'WCN_BT_SVC' IBS TX/RX wake/ack/sleep counters in J716fUsbDebugCdc.cpp and J716fWcnProbe.cpp.",
+  "Added interactive 'adsp', 'adsp.survey', 'adsp.boot', 'audio.amp', 'audio.tone', and 'audio.svc' ADSP/CS35L41/CoreAudio HAL telemetry commands to J716fUsbDebugCdc.cpp.",
 ]
 completion = [
   "Reliable kernel log capture through root mount and early userland bring-up.",
