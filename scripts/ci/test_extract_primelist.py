@@ -67,6 +67,24 @@ class ExtractPrimeListTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MOD.parse_input_list(sample, strict=True)
 
+    def test_excludes_apple_agx_driver_bundles_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            inp = Path(td) / "in.txt"
+            out_default = Path(td) / "out.primelist"
+            out_all = Path(td) / "all.primelist"
+            inp.write_text(
+                "/System/Library/Extensions/AGXMetalA10.bundle/metal_rt.metallib\n"
+                "/System/Library/Frameworks/QuartzCore.framework/default.metallib\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(MOD.main(["--input-list", str(inp), "--out", str(out_default)]), 0)
+            self.assertEqual(
+                out_default.read_text(encoding="utf-8").splitlines(),
+                ["/System/Library/Frameworks/QuartzCore.framework/default.metallib"],
+            )
+            self.assertEqual(MOD.main(["--input-list", str(inp), "--include-agx-driver", "--out", str(out_all)]), 0)
+            self.assertEqual(len(out_all.read_text(encoding="utf-8").splitlines()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
