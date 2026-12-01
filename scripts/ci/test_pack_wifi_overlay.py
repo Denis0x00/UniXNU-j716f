@@ -103,6 +103,49 @@ class PackWifiOverlayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MOD.merge_launchd_cache_bytes(bad_ver)
 
+    def test_shader_primelist_and_pipeline_pack_validation(self) -> None:
+        raw_list = (
+            b"/System/Library/Frameworks/CoreImage.framework/ci_stdlib.metallib\r\n"
+            b"\r\n"
+            b"/System/Library/CoreServices/SpringBoard.app/default.metallib\n"
+            b"/System/Library/Frameworks/CoreImage.framework/ci_stdlib.metallib\n"
+        )
+        normalized, count = MOD.normalize_prime_list_bytes(raw_list)
+        self.assertEqual(count, 2)
+        self.assertNotIn(b"\r", normalized)
+        self.assertEqual(
+            normalized.decode("utf-8").splitlines(),
+            [
+                "/System/Library/CoreServices/SpringBoard.app/default.metallib",
+                "/System/Library/Frameworks/CoreImage.framework/ci_stdlib.metallib",
+            ],
+        )
+
+        with self.assertRaises(ValueError):
+            MOD.normalize_prime_list_bytes(b"   \n")
+        with self.assertRaises(ValueError):
+            MOD.normalize_prime_list_bytes(b"relative/path.metallib\n")
+        with self.assertRaises(ValueError):
+            MOD.normalize_prime_list_bytes(b"/System/Library/not_a_shader.dylib\n")
+        with self.assertRaises(ValueError):
+            MOD.normalize_prime_list_bytes(b"/System/../evil.metallib\n")
+
+        valid_pack = b"SHEXP001" + b"\x00" * 32
+        self.assertEqual(MOD.validate_pipeline_pack_bytes(valid_pack), valid_pack)
+        with self.assertRaises(ValueError):
+            MOD.validate_pipeline_pack_bytes(b"BADMAGIC" + b"\x00" * 32)
+        with self.assertRaises(ValueError):
+            MOD.validate_pipeline_pack_bytes(b"SHEXP001")
+
+        # Round-trip prime list, pipeline pack, and cache-export marker inside NGPUADD2.
+        entries = [
+            (MOD.PRIME_LIST_ENTRY, 0o644, normalized),
+            (MOD.PIPELINE_PACK_ENTRY, 0o644, valid_pack),
+            (MOD.CACHE_EXPORT_ENTRY, 0o644, b"1\n"),
+        ]
+        blob = MOD.pack_ngpuadd2(entries)
+        self.assertEqual(MOD.unpack_ngpuadd2(blob), entries)
+
 
 if __name__ == "__main__":
     unittest.main()

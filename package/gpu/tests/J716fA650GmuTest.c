@@ -321,6 +321,17 @@ int main(void) {
     assert(A650GmuPowerGx(&dev, 7u, &gx) == A650GmuSuccess);
     assert(gx.gx_on == 1u && (gx.gx_before & 0xc0u) == 0xc0u && (gx.gx_after & 0xc0u) == 0u);
 
+    /* Dynamic frequency vote via A650GmuSetFreq (HFI msg 30, levels 1..7) */
+    uint32_t vote_err = 0xDEADu;
+    assert(A650GmuSetFreq(&dev, 0u, 1u, &vote_err) == A650GmuArgument);
+    assert(A650GmuSetFreq(&dev, 8u, 1u, &vote_err) == A650GmuArgument);
+    unsigned before_cmds = hw->hfi_cmds_seen;
+    assert(A650GmuSetFreq(&dev, 1u, 1u, &vote_err) == A650GmuSuccess && vote_err == 0u);
+    assert(hw->hfi_cmds_seen == before_cmds + 1u);
+    assert(hw->hfi_ids[before_cmds] == 30u);
+    assert(A650GmuSetFreq(&dev, 5u, 0u, &vote_err) == A650GmuSuccess && vote_err == 0u);
+    assert(A650GmuSetFreq(&dev, 7u, 1u, &vote_err) == A650GmuSuccess && vote_err == 0u);
+
     /* 3. Safety check: busy GMU (SYSRESET != 1) rejected before any write */
     memset(hw, 0, sizeof(*hw));
     hw->hfi_shared = hfimem;

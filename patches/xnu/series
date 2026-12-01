@@ -12,3 +12,4 @@ j716f-window-outside-memory-adoption.patch
 j716f-vm-exit-diag.patch
 j716f-union-statfs-fsid.patch
 j716f-union-root-checkdirs-refcount.patch
+j716f-platform-sleep.patch

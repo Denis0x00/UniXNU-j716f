@@ -21,6 +21,10 @@ from pathlib import Path
 from typing import Any
 
 NGPUADD2_MAGIC = b"NGPUADD2"
+SHEXP001_MAGIC = b"SHEXP001"
+PRIME_LIST_ENTRY = "addons/NativeAdrenoMetal.primelist"
+PIPELINE_PACK_ENTRY = "addons/NativeAdrenoMetal.m2vpack"
+CACHE_EXPORT_ENTRY = "addons/NativeAdrenoMetal.cacheexport"
 SUPPLICANT_JOB_KEY = "/System/Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist"
 BLUETOOL_JOB_KEY = "/System/Library/LaunchDaemons/com.apple.BlueTool.plist"
 STOCK_21H461_LAUNCHD_CDHASH = "1dceadc254af12d78ea5ac8e8c6458dfdae5470e"
@@ -196,6 +200,26 @@ def _check_macho64(data: bytes, label: str) -> None:
         raise SystemExit(f"{label} is not a 64-bit little-endian Mach-O binary")
 
 
+def normalize_prime_list_bytes(raw: bytes) -> tuple[bytes, int]:
+    """Validate and normalize an iPadOS .metallib prime list (LF-only, absolute paths)."""
+    text = raw.decode("utf-8")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("prime list is empty")
+    for line in lines:
+        if not line.startswith("/") or not line.endswith(".metallib") or ".." in line.split("/"):
+            raise ValueError(f"invalid .metallib path in prime list: {line!r}")
+    unique_sorted = sorted(set(lines))
+    return ("\n".join(unique_sorted) + "\n").encode("utf-8"), len(unique_sorted)
+
+
+def validate_pipeline_pack_bytes(raw: bytes) -> bytes:
+    """Validate a SHEXP001 precompiled shader pipeline pack."""
+    if len(raw) < 16 or raw[:8] != SHEXP001_MAGIC:
+        raise ValueError("pipeline pack must start with SHEXP001 magic (scripts/make-m2vpack.py)")
+    return raw
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base-addon", type=Path, required=True)
@@ -207,6 +231,9 @@ def main() -> int:
     ap.add_argument("--bt-bluetoothd-json", type=Path, help="patch-j716f-bluetoothd.py JSON report")
     ap.add_argument("--bt-userland-dir", type=Path, help="Directory with BlueTool, QcaBTType0.dylib, trust-bt.json")
     ap.add_argument("--audio-hal-dir", type=Path, help="Directory with J716fAudio.driver and trust-audio.json")
+    ap.add_argument("--prime-list", type=Path, help="Newline-separated absolute iPadOS .metallib paths (PrimeShaders.h)")
+    ap.add_argument("--pipeline-pack", type=Path, help="Precompiled SHEXP001 pipeline pack (NativeAdrenoMetal.m2vpack)")
+    ap.add_argument("--cache-export", action="store_true", help="Enable NativeAdrenoMetal.cacheexport marker")
     ap.add_argument("--out-addon", type=Path, required=True)
     ap.add_argument("--out-trust-json", type=Path, required=True)
     args = ap.parse_args()
@@ -253,6 +280,12 @@ def main() -> int:
         "audio/J716fAudio.driver/Info.plist",
         "audio/J716fAudio.driver/_CodeSignature/CodeResources",
     }
+    if args.prime_list is not None:
+        drop_names.add(PRIME_LIST_ENTRY)
+    if args.pipeline_pack is not None:
+        drop_names.add(PIPELINE_PACK_ENTRY)
+    if args.cache_export:
+        drop_names.add(CACHE_EXPORT_ENTRY)
     base_entries = unpack_ngpuadd2(args.base_addon.read_bytes())
     filtered = [e for e in base_entries if e[0] not in drop_names]
 
@@ -326,6 +359,28 @@ def main() -> int:
         if code_res.is_file():
             filtered.append(("audio/J716fAudio.driver/_CodeSignature/CodeResources", 0o644, code_res.read_bytes()))
 
+    prime_list_count: int | None = None
+    prime_list_sha256: str | None = None
+    if args.prime_list is not None:
+        try:
+            prime_bytes, prime_list_count = normalize_prime_list_bytes(args.prime_list.read_bytes())
+        except ValueError as exc:
+            raise SystemExit(f"--prime-list invalid: {exc}") from exc
+        prime_list_sha256 = hashlib.sha256(prime_bytes).hexdigest()
+        filtered.append((PRIME_LIST_ENTRY, 0o644, prime_bytes))
+
+    pipeline_pack_sha256: str | None = None
+    if args.pipeline_pack is not None:
+        try:
+            pack_bytes = validate_pipeline_pack_bytes(args.pipeline_pack.read_bytes())
+        except ValueError as exc:
+            raise SystemExit(f"--pipeline-pack invalid: {exc}") from exc
+        pipeline_pack_sha256 = hashlib.sha256(pack_bytes).hexdigest()
+        filtered.append((PIPELINE_PACK_ENTRY, 0o644, pack_bytes))
+
+    if args.cache_export:
+        filtered.append((CACHE_EXPORT_ENTRY, 0o644, b"1\n"))
+
     filtered.sort(key=lambda item: item[0])
     merged_addon = pack_ngpuadd2(filtered)
     args.out_addon.parent.mkdir(parents=True, exist_ok=True)
@@ -346,6 +401,13 @@ def main() -> int:
         trust[k] = v
     if audio_cdhash is not None:
         trust["audio_hal_cdhash"] = audio_cdhash
+    if prime_list_count is not None and prime_list_sha256 is not None:
+        trust["shader_prime_list_count"] = prime_list_count
+        trust["shader_prime_list_sha256"] = prime_list_sha256
+    if pipeline_pack_sha256 is not None:
+        trust["shader_pipeline_pack_sha256"] = pipeline_pack_sha256
+    if args.cache_export:
+        trust["shader_cache_export"] = True
     args.out_trust_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_trust_json.write_text(json.dumps(trust, indent=2) + "\n", encoding="utf-8")
 

@@ -102,6 +102,7 @@ A650GmuStatus A650GmuLoadAndStartHfi(A650GmuDevice *, const A650GmuConfig *, A65
 A650GmuStatus A650GmuColdStart(A650GmuDevice *, const A650GmuConfig *, const AdrenoHfiStartupConfig *,
                                const A650GmuStartupLimits *, A650GmuStartupResult *);
 A650GmuStatus A650GmuPowerGx(A650GmuDevice *, unsigned perf_index, A650GmuGxResult *);
+A650GmuStatus A650GmuSetFreq(A650GmuDevice *, unsigned perf_index, unsigned ddr_bw, uint32_t *vote_error);
 AdrenoHfiStartupStatus A650GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes,
                                            const uint8_t *mx, size_t mx_bytes,
                                            const uint8_t *cx, size_t cx_bytes,

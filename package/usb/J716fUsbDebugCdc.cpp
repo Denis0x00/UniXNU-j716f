@@ -55,6 +55,7 @@ extern void j716f_dwc3_smmu_probe_ro(char *out, size_t cap) __attribute__((weak_
 extern void j716f_dwc3_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_battery_usb_diag_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_power_control_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern void j716f_sleep_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern int j716f_native_usb_load_kexts(char *out, size_t cap) __attribute__((weak_import));
 extern bool j716f_native_usb_run_interactive(unsigned fallbackSec) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
@@ -1256,6 +1257,14 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(gbuf);
         } else {
             s.reply.writeStr("[usb] GPU: unavailable\r\n");
+        }
+    } else if (strEq(raw, "sleep") || strEq(raw, "sleep.status")) {
+        if (&j716f_sleep_snapshot) {
+            static char slbuf[1024];
+            j716f_sleep_snapshot(slbuf, sizeof(slbuf));
+            s.reply.writeStr(slbuf);
+        } else {
+            s.reply.writeStr("[usb] SLEEP: unavailable\r\n");
         }
     } else if (strEq(raw, "smp")) {
         snprintf(buf, sizeof(buf), "[usb] SMP: running=%u edge_init=%u\r\n",

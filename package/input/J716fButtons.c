@@ -35,6 +35,11 @@ volatile uint32_t j716f_buttons_mask = 0;
 volatile uint32_t j716f_buttons_power_chords = 0;
 volatile int j716f_buttons_error = 0;
 static volatile uint32_t g_swipe_busy = 0;
+static volatile int g_swallow_power_wake = 0;
+
+void j716f_buttons_swallow_power_wake(void) {
+  __atomic_store_n(&g_swallow_power_wake, 1, __ATOMIC_RELEASE);
+}
 
 static void (*volatile g_btn_sink)(void *, uint32_t) = 0;
 static void *volatile g_btn_sink_context = 0;
@@ -155,6 +160,14 @@ static void buttons_thread(void *parameter, int wait_result) {
     j716f_buttons_mask = d.stable;
 
     uint32_t effective_phys = d.stable;
+    int swallow = __atomic_load_n(&g_swallow_power_wake, __ATOMIC_ACQUIRE);
+    if (swallow) {
+      if (effective_phys & BTN_POWER) {
+        effective_phys &= ~BTN_POWER;
+      } else {
+        __atomic_store_n(&g_swallow_power_wake, 0, __ATOMIC_RELEASE);
+      }
+    }
     if ((d.stable & BTN_COMBO_MASK) == BTN_COMBO_MASK) {
       if (combo_ticks < 1000U) ++combo_ticks;
       effective_phys = d.stable & ~BTN_COMBO_MASK;

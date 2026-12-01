@@ -52,6 +52,7 @@ extern "C" {
 #include "J716fA650Gmu.h"
 #include "J716fA650GmuContext.h"
 #include "J716fA650Zap.h"
+#include "J716fGpuDcvsCore.h"
 #include "J716fGpuPowerBoard.h"
 
 extern const uint8_t j716f_gpu_gmu_firmware[];
@@ -65,6 +66,7 @@ extern const uint32_t j716f_gpu_zap_firmware_size;
 extern volatile uint32_t native_adreno_diag;
 extern uint64_t (*native_adreno_vm_now_us)(void);
 volatile uint32_t native_gpu_dcvs[15] __attribute__((weak)) = {};
+extern volatile uint32_t native_touch_seq __attribute__((weak_import));
 int boot_log_export_put(uint32_t, uint32_t, uint32_t, const void *, uint32_t) __attribute__((weak));
 int boot_log_export_put(uint32_t, uint32_t, uint32_t, const void *, uint32_t) { return -1; }
 kern_return_t iokit_physical_descriptor_close_notify(IOMemoryDescriptor *, void (*)(void *), void *) __attribute__((weak));
@@ -279,6 +281,8 @@ A650GmuDevice gGmuDev = {};
 A650GmuConfig gGmuCfg = {};
 AdrenoHfiStartupConfig gGmuStartup = {};
 bool gColdOk = false;
+unsigned gInitialPerfOpp = 7u;
+volatile uint32_t gDcvsStarted = 0u;
 
 bool mapWindow(unsigned w) {
     IODeviceMemory *memory = IODeviceMemory::withRange(kPhys[w], kLen[w]);
@@ -707,6 +711,7 @@ void runMode8PowerGx() {
     unsigned perf = 7u; // 670 MHz top OPP on TB-J716F stock DTB gpu-opp-table_v2
     PE_parse_boot_argn("j716f-gpu-perf", &perf, sizeof(perf));
     if (perf < 1u || perf > 7u) perf = 7u;
+    gInitialPerfOpp = perf;
 
     j716f_gpu_step = 100u;
     const A650GmuStatus st = A650GmuPowerGx(&gGmuDev, perf, &j716f_gpu_gx);
@@ -1813,6 +1818,102 @@ void runMode10And11Kmd() {
     j716f_gpu_step = 180u;
 }
 
+uint64_t readGmuXoBusy64() {
+    if (!gGmuWin[A650GmuCore]) return 0ULL;
+    volatile uint32_t *lo = reinterpret_cast<volatile uint32_t *>(gGmuWin[A650GmuCore] + J716F_DCVS_GMU_XO_BUSY_L);
+    volatile uint32_t *hi = reinterpret_cast<volatile uint32_t *>(gGmuWin[A650GmuCore] + J716F_DCVS_GMU_XO_BUSY_H);
+    uint32_t h1 = 0, l = 0, h2 = 0;
+    for (unsigned i = 0; i < 4u; ++i) {
+        h1 = *hi;
+        l = *lo;
+        h2 = *hi;
+        if (h1 == h2) break;
+    }
+    return (static_cast<uint64_t>(h2) << 32) | static_cast<uint64_t>(l);
+}
+
+void gpuDcvsThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "j716f gpu dcvs");
+    unsigned floorOpp = 1u;
+    unsigned span = 4u;
+    unsigned boostMs = 1000u;
+    PE_parse_boot_argn("gpu-dcvs-min", &floorOpp, sizeof(floorOpp));
+    PE_parse_boot_argn("gpu-dcvs-span", &span, sizeof(span));
+    PE_parse_boot_argn("gpu-dcvs-boost-ms", &boostMs, sizeof(boostMs));
+    floorOpp = j716f_gpu_dcvs_clamp_opp(floorOpp);
+    if (span < 1u) span = 1u;
+    if (span > J716F_DCVS_SPAN_MAX) span = J716F_DCVS_SPAN_MAX;
+
+    j716f_gpu_dcvs_state st = {};
+    j716f_gpu_dcvs_init(&st, gInitialPerfOpp, floorOpp, span, boostMs, readGmuXoBusy64(), kmdNowUs(nullptr));
+    uint32_t lastTouch = (&native_touch_seq) ? native_touch_seq : 0u;
+
+    native_gpu_dcvs[0] = 1u;
+    native_gpu_dcvs[1] = st.cur_opp;
+    native_gpu_dcvs[2] = j716f_gpu_dcvs_opp_mhz[st.cur_opp];
+    native_gpu_dcvs[11] = st.floor_opp;
+    native_gpu_dcvs[12] = st.span;
+    native_gpu_dcvs[13] = st.boost_ms;
+
+    IOLog("[J716F gpu] DCVS started cur=%u(%uMHz) min=%u(%uMHz) max=7(670MHz) span=%u boost_ms=%u\n",
+          st.cur_opp, j716f_gpu_dcvs_opp_mhz[st.cur_opp],
+          st.floor_opp, j716f_gpu_dcvs_opp_mhz[st.floor_opp],
+          st.span, st.boost_ms);
+
+    for (;;) {
+        IOSleep(10);
+        const uint64_t nowUs = kmdNowUs(nullptr);
+        const uint64_t xoNow = readGmuXoBusy64();
+        uint32_t rptr = 0, wptr = 0;
+        const bool ringPending = (cpGpuRead(nullptr, J716F_DCVS_GPU_CP_RPTR_DW, &rptr) == 0 &&
+                                  cpGpuRead(nullptr, J716F_DCVS_GPU_CP_WPTR_DW, &wptr) == 0 &&
+                                  rptr != wptr);
+        const uint32_t curTouch = (&native_touch_seq) ? native_touch_seq : 0u;
+        const int touchChanged = (curTouch != lastTouch) ? 1 : 0;
+        lastTouch = curTouch;
+
+        const uint32_t prevOpp = st.cur_opp;
+        const uint32_t nextOpp = j716f_gpu_dcvs_step(&st, xoNow, nowUs, ringPending ? 1 : 0, touchChanged);
+        if (nextOpp != prevOpp) {
+            uint32_t voteErr = 0;
+            const A650GmuStatus vrc = A650GmuSetFreq(&gGmuDev, nextOpp, 1u, &voteErr);
+            if (vrc != A650GmuSuccess) {
+                ++st.errors;
+                native_gpu_dcvs[0] = 0u;
+                native_gpu_dcvs[9] = st.errors;
+                native_gpu_dcvs[10] = (static_cast<uint32_t>(vrc) << 16) | (voteErr & 0xFFFFu);
+                IOLog("[J716F gpu] DCVS stopped on HFI vote error opp=%u->%u rc=%u err=0x%x\n",
+                      prevOpp, nextOpp, static_cast<unsigned>(vrc), voteErr);
+                return;
+            }
+        }
+        native_gpu_dcvs[1] = st.cur_opp;
+        native_gpu_dcvs[2] = j716f_gpu_dcvs_opp_mhz[st.cur_opp];
+        native_gpu_dcvs[3] = st.last_util_permille;
+        native_gpu_dcvs[4] = st.ups;
+        native_gpu_dcvs[5] = st.downs;
+        native_gpu_dcvs[6] = st.spikes;
+        native_gpu_dcvs[7] = st.wakes;
+        native_gpu_dcvs[8] = st.touch_boosts;
+        native_gpu_dcvs[9] = st.errors;
+        native_gpu_dcvs[14] = st.ticks;
+    }
+}
+
+void startA650GpuDcvs() {
+    unsigned dcvs = 0u;
+    const bool enabled = (PE_parse_boot_argn("gpu-dcvs", &dcvs, sizeof(dcvs)) && dcvs != 0u) ||
+                         (PE_parse_boot_argn("j716f-gpu-dcvs", &dcvs, sizeof(dcvs)) && dcvs != 0u);
+    if (!enabled || !gColdOk || !j716f_gpu_gx.gx_on || !gGmuWin[A650GmuCore]) return;
+    if (__atomic_exchange_n(&gDcvsStarted, 1u, __ATOMIC_ACQ_REL) != 0u) return;
+    thread_t th = nullptr;
+    if (kernel_thread_start(gpuDcvsThread, nullptr, &th) == KERN_SUCCESS && th) {
+        thread_deallocate(th);
+    } else {
+        __atomic_store_n(&gDcvsStarted, 0u, __ATOMIC_RELEASE);
+    }
+}
+
 void probeThread(void *, wait_result_t) {
     // When j716f-gpu-metal=1 is active, register AGXAccelerator early (t+0.8s) so
     // backboardd discovers NativeAdrenoMetal on its first Metal initialization.
@@ -1891,6 +1992,7 @@ void probeThread(void *, wait_result_t) {
         runMode9CpSmoke();
     } else if (gMode >= 10u && gColdOk && j716f_gpu_gx.gx_on) {
         runMode10And11Kmd();
+        startA650GpuDcvs();
     }
 
     if (j716f_gpu_step < 100u && gMode < 7u) {
@@ -1926,6 +2028,15 @@ extern "C" void j716f_gpu_snapshot(char *out, size_t cap) {
                       &native_gpu_addon_status ? native_gpu_addon_status : -1,
                       &native_gpu_addon2_stage ? native_gpu_addon2_stage : 0,
                       &native_gpu_addon2_status ? native_gpu_addon2_status : -1);
+    }
+    if ((native_gpu_dcvs[0] || native_gpu_dcvs[14]) && n > 0 && static_cast<size_t>(n) < cap) {
+        n += snprintf(out + n, cap - static_cast<size_t>(n),
+                      "[usb] GPU[DCVS]: on=%u opp=%u(%uMHz) min=%u util=%u.%u%% up=%u dn=%u spk=%u wk=%u tch=%u err=%u(0x%x) span=%u bst=%ums t=%u\r\n",
+                      native_gpu_dcvs[0], native_gpu_dcvs[1], native_gpu_dcvs[2], native_gpu_dcvs[11],
+                      native_gpu_dcvs[3] / 10u, native_gpu_dcvs[3] % 10u,
+                      native_gpu_dcvs[4], native_gpu_dcvs[5], native_gpu_dcvs[6],
+                      native_gpu_dcvs[7], native_gpu_dcvs[8], native_gpu_dcvs[9], native_gpu_dcvs[10],
+                      native_gpu_dcvs[12], native_gpu_dcvs[13], native_gpu_dcvs[14]);
     }
     if (&native_adreno_metal_diag && n > 0 && static_cast<size_t>(n) < cap) {
         const J716fMetalDiagView &d = native_adreno_metal_diag;

@@ -918,6 +918,8 @@ def main() -> None:
     rtc_board_hdr = power_dir / 'J716fRtcBoard.h'
     power_ctl_src = power_dir / 'J716fPowerControl.c'
     power_ctl_hdr = power_dir / 'J716fPowerControlCore.h'
+    sleep_src = power_dir / 'J716fSleep.cpp'
+    sleep_hdr = power_dir / 'J716fSleepCore.h'
     gpu_dir = ROOT / 'kits/j716f/gpu'
     gpu_probe_src = gpu_dir / 'J716fGpuProbe.cpp'
     gpu_gmu_src = gpu_dir / 'J716fA650Gmu.c'
@@ -1008,7 +1010,10 @@ def main() -> None:
         rtc_board_hdr,
         power_ctl_src,
         power_ctl_hdr,
+        sleep_src,
+        sleep_hdr,
         gpu_probe_src,
+        gpu_dir / 'J716fGpuDcvsCore.h',
         gpu_gmu_src,
         gpu_gmu_ctx_src,
         gpu_cp_src,
@@ -1357,6 +1362,7 @@ def main() -> None:
     battery_late = OUT / 'J716fBattery.late.o'
     rtc_obj = OUT / 'J716fRtc.o'
     power_ctl_obj = OUT / 'J716fPowerControl.o'
+    sleep_obj = OUT / 'J716fSleep.o'
     gpu_probe_obj = OUT / 'J716fGpuProbe.o'
     gpu_gmu_obj = OUT / 'J716fA650Gmu.o'
     gpu_gmu_ctx_obj = OUT / 'J716fA650GmuContext.o'
@@ -1757,6 +1763,13 @@ def main() -> None:
     )
     compile_cxx_from_record(
         record,
+        sleep_src,
+        sleep_obj,
+        ['-I', str(power_dir)],
+        allow_warnings=False,
+    )
+    compile_cxx_from_record(
+        record,
         gpu_probe_src,
         gpu_probe_obj,
         gpu_kmd_inc,
@@ -1954,6 +1967,7 @@ def main() -> None:
         cpufreq_obj,
         rtc_obj,
         power_ctl_obj,
+        sleep_obj,
         gpu_probe_obj,
         gpu_gmu_obj,
         gpu_gmu_ctx_obj,
@@ -2014,7 +2028,10 @@ def main() -> None:
         rtc_board_hdr,
         power_ctl_src,
         power_ctl_hdr,
+        sleep_src,
+        sleep_hdr,
         gpu_probe_src,
+        gpu_dir / 'J716fGpuDcvsCore.h',
         gpu_gmu_src,
         gpu_gmu_ctx_src,
         gpu_cp_src,
