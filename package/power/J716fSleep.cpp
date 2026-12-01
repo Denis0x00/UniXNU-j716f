@@ -61,6 +61,7 @@ volatile int32_t j716f_sleep_stats[12] = {};
 
 void j716f_sleep_probe(void);
 void j716f_sleep_snapshot(char *out, size_t cap);
+int j716f_sleep_now(void);
 }
 
 namespace {
@@ -81,6 +82,9 @@ uint32_t gEe0OwnedMask[J716F_SLEEP_SPMI_MAX_APIDS / 32u] = {};
 uint32_t gIdleStreak = 0;
 volatile int gWakeSource = J716F_WAKE_NONE;
 volatile uint32_t gIrqArmed = 0;
+volatile uint32_t gSleepNowBusy = 0;
+volatile uint32_t gSleepNowCalls = 0;
+volatile int32_t gSleepNowLastRc = 0;
 
 const uint32_t kWakeSpis[] = {J716F_SLEEP_POWER_INTID};
 
@@ -431,6 +435,25 @@ void sleepSetupThread(void *, wait_result_t) {
           gPdcVersion, gPonApid, notifier != nullptr);
 }
 
+void sleepNowThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "j716f sleep now");
+    IOSleep(1000);
+    IOPMrootDomain *root = IOService::getPMRootDomain();
+    if (!root) {
+        gSleepNowLastRc = kIOReturnNotReady;
+        IOLog("[J716F sleep] sleep.now aborted: no PMRootDomain\n");
+    } else {
+        const uint32_t cpuAst = static_cast<uint32_t>(root->getPMAssertionLevel(kIOPMDriverAssertionCPUBit));
+        const uint32_t sup = static_cast<uint32_t>(root->getSleepSupported());
+        IOLog("[J716F sleep] sleep.now invoking IOPMrootDomain::sleepSystem() (sup=0x%x cpu_ast=%u)\n",
+              sup, cpuAst);
+        const IOReturn rc = root->sleepSystem();
+        gSleepNowLastRc = static_cast<int32_t>(rc);
+        IOLog("[J716F sleep] sleep.now sleepSystem() -> 0x%x\n", static_cast<unsigned>(rc));
+    }
+    __atomic_store_n(&gSleepNowBusy, 0u, __ATOMIC_RELEASE);
+}
+
 } // namespace
 
 extern "C" void j716f_sleep_probe(void) {
@@ -453,28 +476,49 @@ extern "C" void j716f_sleep_probe(void) {
     }
 }
 
+extern "C" int j716f_sleep_now(void) {
+    if (j716f_sleep_stats[0] != 2) return -1;
+    if (!IOService::getPMRootDomain()) return -2;
+    if (__atomic_exchange_n(&gSleepNowBusy, 1u, __ATOMIC_ACQ_REL) != 0u) return -3;
+    __atomic_fetch_add(&gSleepNowCalls, 1u, __ATOMIC_RELAXED);
+    thread_t thread = nullptr;
+    if (kernel_thread_start(sleepNowThread, nullptr, &thread) == KERN_SUCCESS && thread) {
+        thread_deallocate(thread);
+        return 0;
+    }
+    __atomic_store_n(&gSleepNowBusy, 0u, __ATOMIC_RELEASE);
+    return -4;
+}
+
 extern "C" void j716f_sleep_snapshot(char *out, size_t cap) {
     if (!out || !cap) return;
+    uint32_t pmSup = 0u, pmCpuAst = 0u;
+    if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+        pmSup = static_cast<uint32_t>(root->getSleepSupported());
+        pmCpuAst = static_cast<uint32_t>(root->getPMAssertionLevel(kIOPMDriverAssertionCPUBit));
+    }
     if (&armcpu_sleep_stats) {
         const volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
         snprintf(out, cap,
-                 "[usb] SLEEP: stage=%d armed=%u pon=%d pdc=0x%x irq=%d clr=%d spur=%d err=%d reg=%d pm=%d/%d | "
+                 "[usb] SLEEP: stage=%d armed=%u pon=%d pdc=0x%x irq=%d clr=%d spur=%d err=%d reg=%d pm=%d/%d pmrd=(sup=0x%x cpu_ast=%u now=%u/0x%x) | "
                  "armcpu: phase=%u entries=%u woke=%s(intid=%u) asleep_ms=%llu spur=%u masked=%u ticks=%u unarmed=%u off_fail=%u\r\n",
                  j716f_sleep_stats[0], gIrqArmed, j716f_sleep_stats[8],
                  static_cast<unsigned>(j716f_sleep_stats[9]),
                  j716f_sleep_stats[3], j716f_sleep_stats[4], j716f_sleep_stats[10],
                  j716f_sleep_stats[11], j716f_sleep_stats[5],
                  j716f_sleep_stats[6], j716f_sleep_stats[7],
+                 pmSup, pmCpuAst, gSleepNowCalls, static_cast<unsigned>(gSleepNowLastRc),
                  st.phase, st.entries, j716f_sleep_woke_by(st.last_reason, gWakeSource),
                  st.last_intid, static_cast<unsigned long long>(counterMs(st.asleep_ticks)),
                  st.spurious, st.masked, st.ticks, st.unarmed, st.cpu_off_failures);
     } else {
         snprintf(out, cap,
-                 "[usb] SLEEP: stage=%d armed=%u pon=%d pdc=0x%x irq=%d clr=%d spur=%d err=%d reg=%d pm=%d/%d (armcpu_sleep_stats unavailable)\r\n",
+                 "[usb] SLEEP: stage=%d armed=%u pon=%d pdc=0x%x irq=%d clr=%d spur=%d err=%d reg=%d pm=%d/%d pmrd=(sup=0x%x cpu_ast=%u now=%u/0x%x) (armcpu_sleep_stats unavailable)\r\n",
                  j716f_sleep_stats[0], gIrqArmed, j716f_sleep_stats[8],
                  static_cast<unsigned>(j716f_sleep_stats[9]),
                  j716f_sleep_stats[3], j716f_sleep_stats[4], j716f_sleep_stats[10],
                  j716f_sleep_stats[11], j716f_sleep_stats[5],
-                 j716f_sleep_stats[6], j716f_sleep_stats[7]);
+                 j716f_sleep_stats[6], j716f_sleep_stats[7],
+                 pmSup, pmCpuAst, gSleepNowCalls, static_cast<unsigned>(gSleepNowLastRc));
     }
 }

@@ -56,6 +56,7 @@ extern void j716f_dwc3_snapshot(char *out, size_t cap) __attribute__((weak_impor
 extern void j716f_battery_usb_diag_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_power_control_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_sleep_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern int j716f_sleep_now(void) __attribute__((weak_import));
 extern int j716f_native_usb_load_kexts(char *out, size_t cap) __attribute__((weak_import));
 extern bool j716f_native_usb_run_interactive(unsigned fallbackSec) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
@@ -64,6 +65,11 @@ extern volatile uint32_t armcpu_smp_running __attribute__((weak_import));
 extern volatile uint32_t armcpu_cpu_init_completed __attribute__((weak_import));
 extern volatile uint32_t armcpu_smp_step[8] __attribute__((weak_import));
 extern volatile uint32_t armcpu_smp_fail[8] __attribute__((weak_import));
+extern volatile uint64_t armcpu_ipi_sent __attribute__((weak_import));
+extern volatile uint64_t armcpu_ipi_interrupts __attribute__((weak_import));
+extern volatile uint32_t armcpu_core_sgi[8] __attribute__((weak_import));
+extern volatile uint32_t armcpu_gic_boot[8] __attribute__((weak_import));
+extern void armcpu_sgi_selfprobe(uint64_t *out) __attribute__((weak_import));
 
 extern volatile uint32_t j716f_cpufreq_stage __attribute__((weak_import));
 extern volatile uint32_t j716f_cpufreq_mhz[4] __attribute__((weak_import));
@@ -1266,6 +1272,14 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         } else {
             s.reply.writeStr("[usb] SLEEP: unavailable\r\n");
         }
+    } else if (strEq(raw, "sleep.now")) {
+        if (&j716f_sleep_now) {
+            const int rc = j716f_sleep_now();
+            snprintf(buf, sizeof(buf), "[usb] SLEEP.NOW: rc=%d (invoking IOPMrootDomain::sleepSystem in 1s)\r\n", rc);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] SLEEP.NOW: unavailable\r\n");
+        }
     } else if (strEq(raw, "smp")) {
         snprintf(buf, sizeof(buf), "[usb] SMP: running=%u edge_init=%u\r\n",
                  &armcpu_smp_running ? armcpu_smp_running : 0u,
@@ -1280,6 +1294,25 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                      armcpu_smp_fail[4], armcpu_smp_fail[5], armcpu_smp_fail[6], armcpu_smp_fail[7]);
             s.reply.writeStr(buf);
         }
+        if (&armcpu_ipi_sent && &armcpu_ipi_interrupts && &armcpu_core_sgi) {
+            snprintf(buf, sizeof(buf),
+                     "[usb] IPI: sent=%llu taken=%llu core=[%u %u %u %u | %u %u %u | %u]\r\n",
+                     static_cast<unsigned long long>(armcpu_ipi_sent),
+                     static_cast<unsigned long long>(armcpu_ipi_interrupts),
+                     armcpu_core_sgi[0], armcpu_core_sgi[1], armcpu_core_sgi[2], armcpu_core_sgi[3],
+                     armcpu_core_sgi[4], armcpu_core_sgi[5], armcpu_core_sgi[6], armcpu_core_sgi[7]);
+            s.reply.writeStr(buf);
+        }
+        if (&armcpu_gic_boot) {
+            const uint32_t typer = armcpu_gic_boot[3];
+            const uint32_t lines = ((typer & 31u) + 1u) * 32u;
+            snprintf(buf, sizeof(buf),
+                     "[usb] GIC: ctlr=0x%x typer=0x%x(lines=%u) igrp0=0x%x isen0=0x%x pmr=0x%x igrpen1=0x%x sre=0x%x\r\n",
+                     armcpu_gic_boot[2], typer, lines,
+                     armcpu_gic_boot[0], armcpu_gic_boot[1],
+                     armcpu_gic_boot[5], armcpu_gic_boot[6], armcpu_gic_boot[7]);
+            s.reply.writeStr(buf);
+        }
         if (&sheng_cpu_idle_mach) {
             snprintf(buf, sizeof(buf),
                      "[usb] IDLE(Mticks): [%llu %llu %llu %llu | %llu %llu %llu | %llu]\r\n",
@@ -1292,6 +1325,21 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                      static_cast<unsigned long long>(sheng_cpu_idle_mach(6) / 1000000ULL),
                      static_cast<unsigned long long>(sheng_cpu_idle_mach(7) / 1000000ULL));
             s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "smp.sgi")) {
+        if (&armcpu_sgi_selfprobe) {
+            uint64_t o[10] = {};
+            armcpu_sgi_selfprobe(o);
+            snprintf(buf, sizeof(buf),
+                     "[usb] SGI_PROBE: mpidr=0x%llx grp1=0x%llx grp0=0x%llx pmr=0x%llx en1=0x%llx sre=0x%llx ctlr=0x%llx rpr=0x%llx dt=%llu/%llu\r\n",
+                     static_cast<unsigned long long>(o[0]), static_cast<unsigned long long>(o[1]),
+                     static_cast<unsigned long long>(o[2]), static_cast<unsigned long long>(o[3]),
+                     static_cast<unsigned long long>(o[4]), static_cast<unsigned long long>(o[5]),
+                     static_cast<unsigned long long>(o[6]), static_cast<unsigned long long>(o[7]),
+                     static_cast<unsigned long long>(o[8]), static_cast<unsigned long long>(o[9]));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] SGI_PROBE: unavailable\r\n");
         }
     } else if (strEq(raw, "bootargs")) {
         snprintf(buf, sizeof(buf), "[usb] bootargs=%s\r\n", PE_boot_args());

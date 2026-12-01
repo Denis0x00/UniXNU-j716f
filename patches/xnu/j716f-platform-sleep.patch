@@ -16,18 +16,19 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  extern void arm64_force_wfi_clock_gate(void);
  #if defined(APPLETYPHOON)
  // <rdar://problem/15827409>
-@@ -1113,6 +1121,10 @@ ml_arm_sleep(void)
+@@ -1113,6 +1121,11 @@ ml_arm_sleep(void)
  #if CONFIG_CPU_COUNTERS
  		mt_sleep();
  #endif /* CONFIG_CPU_COUNTERS */
 +		if (arm64_platform_sleep_hook != NULL) {
++			cpu_data_ptr->cpu_flags |= StartedState;
 +			arm64_platform_sleep_hook(TRUE);
 +			arm_init_cpu(cpu_data_ptr);
 +		}
  		/* ARM64-specific preparation */
  #if APPLEVIRTUALPLATFORM
  		arm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys((vm_offset_t)&LowResetVectorBase));
-@@ -1147,6 +1159,9 @@ ml_arm_sleep(void)
+@@ -1147,6 +1160,9 @@ ml_arm_sleep(void)
  			*(volatile uint32_t *)(cpu_data_ptr->coresight_base[CORESIGHT_ED] + ARM_DEBUG_OFFSET_DBGPRCR) = 0;
  		}
  
@@ -37,6 +38,63 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  		/* ARM64-specific preparation */
  #if APPLEVIRTUALPLATFORM
  		arm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys((vm_offset_t)&LowResetVectorBase));
+diff --git a/osfmk/arm/cpu_common.c b/osfmk/arm/cpu_common.c
+--- a/osfmk/arm/cpu_common.c
++++ b/osfmk/arm/cpu_common.c
+@@ -405,6 +405,29 @@ cpu_immediate_xcall(int cpu_number, broadcastFunc func, void *param)
+ 	return cpu_xcall_internal(SIGPxcallImm, cpu_number, func, param);
+ }
+ 
++#if defined(__arm64__)
++extern void (*arm64_platform_sleep_hook)(boolean_t boot_cpu);
++
++/*
++ * j716f: recover a running core whose startup/resume self-IPI did not clear SIGPdisabled.
++ * Only recover while cpu_running is set and SleepState is clear: ml_cpu_down clears
++ * cpu_running before setting SIGPdisabled, so a core being offlined keeps SIGPdisabled.
++ */
++static bool
++j716f_sigp_recover(cpu_data_t *target_proc)
++{
++	if (arm64_platform_sleep_hook == NULL || target_proc->cpu_id == NULL) {
++		return false;
++	}
++	if (!os_atomic_load(&target_proc->cpu_running, relaxed) ||
++	    (os_atomic_load(&target_proc->cpu_flags, relaxed) & SleepState)) {
++		return false;
++	}
++	os_atomic_andnot(&target_proc->cpu_signal, SIGPdisabled, acq_rel);
++	return true;
++}
++#endif /* defined(__arm64__) */
++
+ static kern_return_t
+ cpu_signal_internal(cpu_data_t *target_proc,
+     unsigned int signal,
+@@ -438,6 +461,11 @@ cpu_signal_internal(cpu_data_t *target_proc,
+ 		do {
+ 			current_signals = target_proc->cpu_signal;
+ 			if ((current_signals & SIGPdisabled) == SIGPdisabled) {
++#if defined(__arm64__)
++				if (j716f_sigp_recover(target_proc)) {
++					continue;
++				}
++#endif
+ 				ml_set_interrupts_enabled(interruptible);
+ 				return KERN_FAILURE;
+ 			}
+@@ -481,6 +509,11 @@ cpu_signal_internal(cpu_data_t *target_proc,
+ 		do {
+ 			current_signals = target_proc->cpu_signal;
+ 			if ((Check_SIGPdisabled != 0) && (current_signals & Check_SIGPdisabled) == SIGPdisabled) {
++#if defined(__arm64__)
++				if (j716f_sigp_recover(target_proc)) {
++					continue;
++				}
++#endif
+ 				ml_set_interrupts_enabled(interruptible);
+ 				return KERN_FAILURE;
+ 			}
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp
@@ -67,3 +125,41 @@ diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
  			if (lowBatteryCondition || thermalEmergencyState) {
  				if (lowBatteryCondition) {
  					privateSleepSystem(kIOPMSleepReasonLowPower);
+diff --git a/iokit/Kernel/IOCPU.cpp b/iokit/Kernel/IOCPU.cpp
+--- a/iokit/Kernel/IOCPU.cpp
++++ b/iokit/Kernel/IOCPU.cpp
+@@ -54,6 +54,10 @@ extern "C" void console_suspend();
+ extern "C" void console_resume();
+ extern "C" void sched_override_available_cores_for_sleep(void);
+ extern "C" void sched_restore_available_cores_after_sleep(void);
++#if defined(__arm64__)
++extern "C" kern_return_t processor_exit(processor_t processor);
++extern "C" void (*arm64_platform_sleep_hook)(boolean_t boot_cpu);
++#endif
+ 
+ /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+ 
+@@ -267,6 +271,11 @@ IOCPUSleepKernel(void)
+ 			currentShutdownTarget = target;
+ #endif
+ 			target->haltCPU();
++#if defined(__arm64__)
++			if (arm64_platform_sleep_hook != NULL) {
++				processor_exit(target->getMachProcessor());
++			}
++#endif
+ 		}
+ 	}
+ 
+@@ -284,6 +293,11 @@ IOCPUSleepKernel(void)
+ 	 */
+ 
+ 	bootCPU->haltCPU();
++#if defined(__arm64__)
++	if (arm64_platform_sleep_hook != NULL) {
++		processor_exit(bootCPU->getMachProcessor());
++	}
++#endif
+ 	ml_set_is_quiescing(false);
+ 
+ 	/*

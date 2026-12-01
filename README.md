@@ -97,7 +97,7 @@ scripts/
     requiring macOS `hdiutil`, booting straight to the iPadOS 17.7.11 SpringBoard
     desktop with wallpaper.
   - **8-Core SMP, EPSS CPUfreq & PM8150 RTC**: All 8 Kryo 585 cores (4× A55 E +
-    4× A77 P) with Edge cluster scheduling (`smp=1 armcpu-spi-ipi=1
+    4× A77 P) with native GICv3 SGI 0 IPIs and Edge cluster scheduling (`smp=1
     armcpu-self-ipi=1 armcpu-edge=1`), SM8250-AC EPSS 3-domain CPUfreq + L3
     scaling (`J716fCpuFreq.cpp`, `cpufreq=4`), and **SM8250 PM8150 SPMI v5 RTC**
     (`J716fRtc.cpp`, UFS `SHNGDATA` Block 0 tail offset persistence across

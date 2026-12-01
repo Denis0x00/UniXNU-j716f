@@ -188,7 +188,6 @@ def default_phase4b_kernel_args(
         "j716f-gpu-metal=1",
         "gpu-addon=1",
         "smp=1",
-        "armcpu-spi-ipi=1",
         "armcpu-self-ipi=1",
         "armcpu-edge=1",
         "cpufreq=4",

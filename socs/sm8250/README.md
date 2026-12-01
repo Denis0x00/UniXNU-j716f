@@ -27,8 +27,8 @@ reference headers.
 `patches/xnu/series` (`native-smp-secondary.patch` +
 `native-smp-type-clusters.patch`) is **enabled** in `board.toml` and
 hardware-verified on TB-J716F across all 8 Kryo 585 cores (4× A55 E + 4× A77 P)
-with Edge cluster scheduling (`smp=1 armcpu-spi-ipi=1 armcpu-self-ipi=1
-armcpu-edge=1`) and SM8250-AC EPSS CPUfreq (`cpufreq=4`).
+with native GICv3 SGI 0 IPIs and Edge cluster scheduling (`smp=1
+armcpu-self-ipi=1 armcpu-edge=1`) and SM8250-AC EPSS CPUfreq (`cpufreq=4`).
 
 This directory remains a local SoC feed (`feeds.toml: local = "socs/sm8250"`)
 inside `UniXNU-j716f` while GPU Phase 4b and persistent UFS storage converge;

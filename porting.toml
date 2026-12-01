@@ -170,7 +170,7 @@ inputs = [
   "SM8250-AC Kryo 585 (1x Prime + 3x Gold + 4x Silver), GICv3, ARM generic timer, PSCI via SMC.",
 ]
 configuration = [
-  "All 8 Kryo 585 cores (4x Cortex-A55 E + 4x Cortex-A77 P) are enabled in dts/j716f.dts and socs/sm8250/patches/xnu/series (native-smp-secondary.patch + native-smp-type-clusters.patch) is included in board.toml; secondary bring-up remains opt-in via smp=1 armcpu-spi-ipi=1 armcpu-self-ipi=1 armcpu-edge=1.",
+  "All 8 Kryo 585 cores (4x Cortex-A55 E + 4x Cortex-A77 P) are enabled in dts/j716f.dts and socs/sm8250/patches/xnu/series (native-smp-secondary.patch + native-smp-type-clusters.patch) is included in board.toml; secondary bring-up uses native GICv3 SGI 0 IPIs via smp=1 armcpu-self-ipi=1 armcpu-edge=1 (armcpu-spi-ipi=1 is omitted because SM8250 GICv3 implements 960 lines < SPI 1008).",
 ]
 procedure = [
   "Compile dts/j716f.dts with socs/sm8250/dts include path and generate Apple Device Tree (ADT) via scripts/unixnu/devicetree.py.",
@@ -180,6 +180,7 @@ findings = [
   "GIC phandle / AAPL,phandle alignment resolved the early IODTGetICellCounts data abort.",
   "Hardware-verified 8-core SMP + Edge scheduler + SM8250-AC EPSS CPUfreq boot_b image (e04afbfd..., log 894661e1...): cut early launchd boot time ~2.3x (sysstatuscheck 3.10B -> 1.37B ticks) and delivered responsive interactive SpringBoard desktop with wallpaper.",
   "Aligned socs/sm8250/dts/sm8250.dtsi with upstream sm8550.dtsi by keeping the system-register ARM generic timer unexported (status = disabled, no unixnu,adt-name), eliminating the FindPHandle / AAPL,phandle core patch dependency and hardware-verified on live TB-J716F.",
+  "Hardware-verified SM8250 GICv3 IPI delivery over live COM9 (smp + smp.sgi): GICD_TYPER=0x7b041d implements 960 interrupt lines (INTID 0..959), so inherited armcpu-spi-ipi=1 (SPI 1008..1015) delivered 0/16258 IPIs, whereas native GICv3 SGI 0 (ICC_SGI1R_EL1) passed armcpu_sgi_selfprobe (grp1=0x1, dt=1/1 tick). Removed armcpu-spi-ipi=1 from board.toml and pack-j716f-gpu-addon.py and hardware-verified >1.50M native SGI 0 IPIs delivered across all 8 cores (sent=1516865 taken=1503296, 0 fails).",
 ]
 completion = [
   "All 8 Kryo 585 cores (4E + 4P) and Edge cluster scheduling boot stably into iPadOS 17.7.11 desktop.",
@@ -502,7 +503,7 @@ findings = [
   "Updated .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU fdf81eaa832c (AdrenoMetal 85832c3a PR #74 16-byte IOSurface row alignment + GopFramebuffer 0fcda4f1) with all 14 iOS 17 / A650 patch anchors verified intact.",
   "Adapted package/gpu/J716fGpuProbe.cpp to skip outside-RAM GPU VRAM pool registration once XNU adopts outside RAM (keeping 64 MiB WCN DMA @ 0x97800000 reserved) and synced .github/workflows/j716f-gpu-addon.yml to upstream UniXNU 0251c95b (AdrenoMetal a4f768f + M5.0 compact 4 MiB m2v slabs + WebKit.GPU OODMEM sysctl fix + Turnip BO cache trim, registering 0015-a650-optional-storage-8bit.patch after upstream 0001..0014).",
   "Implemented NativeAdrenoRing::nudgePreemptYield(uint32_t) in package/gpu/J716fA650Ring.cpp to match upstream Adreno740 18384cb NativeAdrenoSubmit::driveSwitch ABI.",
-  "Implemented opt-in Adreno 650 GPU DCVS (gpu-dcvs=1 / j716f-gpu-dcvs=1, tunables gpu-dcvs-min/span/boost-ms): added HFI msg 30 A650GmuSetFreq() in J716fA650Gmu.c/h, pure-C 7-OPP (305..670 MHz) XO busy-counter governor J716fGpuDcvsCore.h with ASan/UBSan Test 25 (J716fGpuDcvsTest.c), and live GPU[DCVS] telemetry in J716fGpuProbe.cpp (pending live TB-J716F hardware soak).",
+  "Implemented and hardware-verified opt-in Adreno 650 GPU DCVS (gpu-dcvs=1 / j716f-gpu-dcvs=1, tunables gpu-dcvs-min/span/boost-ms): added HFI msg 30 A650GmuSetFreq() in J716fA650Gmu.c/h, pure-C 7-OPP (305..670 MHz) XO busy-counter governor J716fGpuDcvsCore.h with ASan/UBSan Test 25 (J716fGpuDcvsTest.c), and live GPU[DCVS] telemetry in J716fGpuProbe.cpp; live TB-J716F soak over 354 s (31,445 ticks, 3,249 Metal jobs, 20,493 user-client calls) verified real GMU XO busy utilization (0.0%..68.7%) and dynamic 305..670 MHz scaling (up=30, dn=94, tch=1156, err=0, cpe=0, fsr=0x00000400).",
 ]
 completion = [
   "Adreno 650 GMU cold-start, ArmSmmu4K GPU/GMU contexts, CP/zap shader bring-up, full A650 KMD (Phase 3b + 4a), AdrenoMetal/Turnip 3D acceleration (Phase 4b), and smooth fb-gpu=1 + RW-coherent GPU scanout on persistent Data (Phase 4c).",
@@ -680,16 +681,16 @@ findings = [
   "Updated package/power/J716fCpuFreq.cpp touch/button boost to also lift Domain 0 (4x Cortex-A55 E-cores running display, touch, and GPU fencePass work loops) during active touch interaction instead of leaving E-cores at 300 MHz.",
   "Implemented and hardware-verified SM8250 PM8150 SPMI v5 RTC driver (package/power/J716fRtcBoard.h + J716fRtc.cpp + ASan/UBSan J716fRtcBoardTest.c) with UFS SHNGDATA Block 0 tail offset persistence: restores wall-clock time within +/-1 s before launchd across consecutive reboots and persists settimeofday/timed updates automatically.",
   "Hardware-verified clean iPadOS 17.7.11 Slide-to-Power-Off shutdown on TB-J716F (package/power/J716fPowerControlCore.h + J716fPowerControl.c + ASan/UBSan J716fPowerControlTest.c + patches/xnu/j716f-union-root-checkdirs-refcount.patch, opt-out j716f-halt-restart=0): fixed XNU checkdirs() double-releasing rootvnode (shared with kernproc->p_fd.fd_cdir) when MNT_UNION mounts SystemCryptex onto /, which previously panicked vnode_rele_ext (-1) during unmount(0) / and left CPUs spinning; J716fPowerControl pre-maps PM8150 PON (PPID 0x008, apid=13, owner=0), IMEM restart_reason (0x146BF65C), and SM8250 MPM_PS_HOLD (0x0C264000), quiesces OTG VBUS, clears reboot reason, arms PM8150 PON_PS_HOLD_RESET_CTL (0x04=SHUTDOWN / 0x07=HARD_RESET), invokes PSCI 1.1 SYSTEM_OFF/SYSTEM_RESET (with MPM_PS_HOLD fallback), and preserves panic screens/logs during panics.",
-  "Implemented opt-in ArmCpu PR #7 platform sleep/wake support (platform-sleep=1 + optional platform-sleep-wake-after=<sec>): added patches/xnu/j716f-platform-sleep.patch for xnu-10063.141.1, SM8250 SPMI v5 + PDC pin 1 (GIC SPI 481 / INTID 513) PM8150 PON KPDPWR_N wake-source driver (package/power/J716fSleepCore.h + J716fSleep.cpp) with EE0 owner filtering, 1000-IRQ storm guard, IOPMrootDomain sleep/wake interest full-wake promotion, and ASan/UBSan Test 24 (J716fSleepCoreTest.c); kept OFF by default pending hardware trial.",
+  "Implemented and hardware-verified opt-in ArmCpu PR #7 platform sleep/wake support (platform-sleep=1 + optional platform-sleep-wake-after=<sec>): patches/xnu/j716f-platform-sleep.patch adds arm64_platform_sleep_hook + BootCpuData StartedState in ml_arm_sleep, IOCPUSleepKernel processor_exit() pairing for xnu-10063.141.1, bounded j716f_sigp_recover in cpu_common.c, and PMRD sleep-disabled lift; package/power/J716fSleep.cpp arms PM8150 PON KPDPWR_N via SM8250 SPMI v5 + PDC pin 1 (v0x20000 -> GIC SPI 481 / INTID 513) with EE0 filtering, 1000-IRQ storm guard, COM9 sleep/sleep.now diagnostics, and IOPMrootDomain full-wake promotion (ASan/UBSan Test 24). Live TB-J716F boot_b (v5 SHA-256 c346fdcf...) completed 4/4 consecutive sleep/wake cycles with 0 failures (off_fail=0, spur=0, masked=0, all 7 secondary cores restored via PSCI CPU_ON + native SGI 0 IPIs): 3x 15,000 ms timer wakes (intid=27) plus 8,763 ms Power-key hardware wake (intid=513, j716f power key full wake, backlight auto-restored 0->1024, Wi-Fi/GPU/UFS/COM9 alive).",
 ]
 completion = [
-  "Clean OS reboot/shutdown, battery telemetry, and runtime PMGR/clock control.",
+  "Clean OS reboot/shutdown, battery telemetry, platform sleep/wake, and runtime PMGR/clock control.",
 ]
 limits = [
-  "EPSS CPUfreq/L3 scaling and read-only PM8150B battery/charger telemetry are verified on hardware; full PMGR clock/regulator control, charging policy, and sleep/wake power states are not yet enabled.",
+  "EPSS CPUfreq/L3 scaling, PM8150B read-only battery/charger telemetry, PM8150 RTC, PSCI clean shutdown, and opt-in ArmCpu PR #7 platform sleep/wake are verified on hardware; full PMGR clock/regulator control and active charging policy remain future work.",
 ]
 next_action = [
-  "Evaluate ArmCpu platform sleep/GIC resume integration and thermal/PMGR power management.",
+  "Soak extended sleep/wake with Display/Wi-Fi/BT/Audio and evaluate promoting gpu-dcvs=1 and platform-sleep=1 to default board.toml after soak.",
 ]
 [[area.evidence]]
 kind = "source"
