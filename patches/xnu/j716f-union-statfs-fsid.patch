@@ -1,0 +1,42 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -3645,6 +3645,19 @@
+ 
+ 	sfsp = &__nameidata_statfs64->sfs;
+ 	vfs_get_statfs64(mp, sfsp);
++#if !XNU_TARGET_OS_OSX
++	{
++		uint32_t union_fsid = 1;
++		PE_parse_boot_argn("union-fsid", &union_fsid, sizeof(union_fsid));
++		if (union_fsid && (mp->mnt_flag & MNT_UNION) &&
++		    mp->mnt_vnodecovered != NULLVP &&
++		    (mp->mnt_vnodecovered->v_flag & VROOT) &&
++		    mp->mnt_vnodecovered->v_mount != NULL &&
++		    (mp->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS)) {
++			sfsp->f_fsid = mp->mnt_vnodecovered->v_mount->mnt_vfsstat.f_fsid;
++		}
++	}
++#endif
+ 	if ((mp->mnt_kern_flag & MNTK_SYSTEMDATA) &&
+ 	    (p->p_vfs_iopolicy & P_VFS_IOPOLICY_STATFS_NO_DATA_VOLUME)) {
+ 		/* This process does not want to see a seperate data volume mountpoint */
+@@ -3703,6 +3716,19 @@
+ 	}
+ 
+ 	vfs_get_statfs64(mp, &sfs);
++#if !XNU_TARGET_OS_OSX
++	{
++		uint32_t union_fsid = 1;
++		PE_parse_boot_argn("union-fsid", &union_fsid, sizeof(union_fsid));
++		if (union_fsid && (mp->mnt_flag & MNT_UNION) &&
++		    mp->mnt_vnodecovered != NULLVP &&
++		    (mp->mnt_vnodecovered->v_flag & VROOT) &&
++		    mp->mnt_vnodecovered->v_mount != NULL &&
++		    (mp->mnt_vnodecovered->v_mount->mnt_flag & MNT_ROOTFS)) {
++			sfs.f_fsid = mp->mnt_vnodecovered->v_mount->mnt_vfsstat.f_fsid;
++		}
++	}
++#endif
+ 	if ((mp->mnt_kern_flag & MNTK_SYSTEMDATA) &&
+ 	    (p->p_vfs_iopolicy & P_VFS_IOPOLICY_STATFS_NO_DATA_VOLUME)) {
+ 		/* This process does not want to see a seperate data volume mountpoint */

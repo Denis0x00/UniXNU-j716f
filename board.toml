@@ -36,6 +36,59 @@ RamBlock = "build-j716f-storage-active.py"
 GopFramebuffer = "build-j716f-display-keystore.py"
 AppleKeyStoreState = "build-j716f-display-keystore.py"
 
+[kernel.prelink]
+# Base ipados-17.7.11-21H461 roots plus native USB device stack (AppleUSBXDCI + AppleUSBDeviceMux)
+# and native USB host stack (IOUSBHostFamily + AppleUSBXHCI + Hub/Composite/HID/MassStorage).
+# Host kexts reach AppleOnboardSerial and AppleSMC only via a single OSDynamicCast GOT slot each;
+# j716f-emit-prelink.py mirrors upstream fileset_emit.py !bundle.id exclusion for classic 21H461 prelink.
+tool = "scripts/j716f-emit-prelink.py"
+roots = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleARMWatchdogTimer",
+  "com.apple.driver.AppleAudioClockLibs",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleIISController",
+  "com.apple.driver.AppleM2ScalerCSCDriver",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.driver.IODARTFamily",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOAVFamily",
+  "com.apple.iokit.IOAudio2Family",
+  "com.apple.iokit.IOCECFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOHDCPFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.Libm",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+  "com.apple.iokit.IOHIDEventDriver",
+  "com.apple.iokit.IOUSBDeviceFamily",
+  "com.apple.driver.AppleUSBXDCI",
+  "com.apple.driver.AppleUSBDeviceMux",
+  "com.apple.iokit.IOUSBHostFamily",
+  "com.apple.driver.usb.AppleUSBXHCI",
+  "com.apple.driver.usb.AppleUSBHub",
+  "com.apple.driver.usb.AppleUSBHostCompositeDevice",
+  "com.apple.driver.usb.IOUSBHostHIDDevice",
+  "com.apple.iokit.IOUSBMassStorageDriver",
+  "com.apple.iokit.IOSCSIArchitectureModelFamily",
+  "com.apple.iokit.IOSCSIBlockCommandsDevice",
+  "!com.apple.driver.AppleOnboardSerial",
+  "!com.apple.driver.AppleSMC",
+]
+
 [device_tree]
 source = "device:dts/j716f.dts"
 include_dirs = ["soc:dts"]
@@ -98,6 +151,9 @@ kernel_args = [
   "j716f-earlylog=1",
   "j716f-r41-continue=1",
   "j716f-skip-setup=1",
+  # Native Apple USB (usb=1) takes priority over COM9 CDC-ACM debug (j716f-usb=1);
+  # pass --kernel-arg=usb=0 to fall back to COM9 when needed.
+  "usb=1",
   "j716f-usb=1",
   "j716f-battery=1",
   "j716f-gpu=11",
@@ -124,6 +180,7 @@ kernel_args = [
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "aks=1",
+  "aks-sls=3",
   "offline-hid-input=1",
   "offline-hid-home=1",
   "touch-hid=1",

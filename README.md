@@ -23,16 +23,17 @@ patches/xnu/                   # Board XNU patches (earlylog, verbose console, s
 package/storage/               # SHNGROOT UFS window driver + volatile RAM / opt-in persistent UFS store + skip-setup plists
 package/display/               # Board probes for upstream GopFramebuffer (CPU + fb-gpu=1 + DPU 6.0 dpu-scanout=2), RM692E6 DSI0 backlight & AppleKeyStoreState (aks=1)
 package/input/                 # Unmodified NativeHidInput (21H461 IOHIDDevice) + Goodix GT7386 I2C + PM8150 buttons
-package/power/                 # SM8250-AC EPSS 3-domain CPUfreq + L3 (cpufreq=4), PM8150B battery (j716f-battery=1), & PM8150 SPMI v5 RTC
+package/power/                 # SM8250-AC EPSS 3-domain CPUfreq + L3 (cpufreq=4), PM8150B battery/OTG VBUS, PM8150 RTC, & PSCI shutdown/reset
 package/gpu/                   # Adreno 650 v2.0 Phase 1..4c KMD (GMU, ArmSmmu4K, CP, TZ PAS 13 ZAP, Ring/IRQ, AGXAccelerator)
 package/wireless/              # QCA6390 Wi-Fi 6 (ath11k + MHI/BHIe + QRTR/QMI + en0) & Bluetooth 5.2 (GENI UART6 IBS + Skywalk + BlueTool/Type0)
 package/audio/                 # SM8250 ADSP/LPASS PIL + 4x CS35L41 + Bolero DMIC0..3 + QDSP6 APR v2 + J716fAudio CoreAudio IOService
 hal/                           # iPadOS 17 full-duplex CoreAudio AudioServerPlugIn (J716fAudio.driver: stereo speakers + mono mic)
-package/usb/                   # Bare-metal SM8250 DWC3 USB CDC-ACM debug terminal (j716f-usb=1) & reboot-mode control
+package/usb/                   # Native Apple USB (AppleUSBXDCI/AppleUSBXHCI, usb=1) & bare-metal DWC3 CDC-ACM debug terminal (j716f-usb=1)
 socs/sm8250/                   # SM8250 SoC config, DTSI, SMP/Edge patches, UFS HCI/SMMU & GENI UART library + host tests
 scripts/
   build-j716f-storage-active.py    # Builds libJ716fStorageBringup.a (r41 storage + NativeRamBlock)
-  build-j716f-display-keystore.py  # Audits 21H461 display/HID/GPU ABIs & builds libNativeLegacyDisplay.late.a
+  build-j716f-display-keystore.py  # Audits 21H461 display/HID/GPU/USB ABIs & builds libNativeLegacyDisplay.late.a
+  j716f-emit-prelink.py            # Classic 21H461 prelink wrapper adding !bundle.id exclusions for USB host kexts
   build-j716f-ath11k-wifi.py       # Builds freestanding arm64-apple-ios17.0 Linux v7.0.14 ath11k + mac80211 archive
   pack-j716f-gpu-addon.py          # Packs Phase 4b/4c NGPUADD2 gpuaddon.bin + owner-trust.bundle into boot.img
   pack-j716f-wifi-overlay.py       # Merges signed Wi-Fi/BT userland + iPadOS 17 launchd.plist cache into NGPUADD2
@@ -102,14 +103,15 @@ scripts/
     (`J716fRtc.cpp`, UFS `SHNGDATA` Block 0 tail offset persistence across
     reboots) verified on hardware. `-v` is omitted from default `kernel_args` so
     XNU stays in `kPEGraphicsMode` without scrolling text over SpringBoard.
-  - **USB Debug CDC-ACM & PM8150B Battery (verified on hardware)**:
-    Opt-in bare-metal SM8250 DWC3 USB CDC-ACM diagnostic terminal (`j716f-usb=1`,
-    VID `0x1209:0x0001`, driverless Windows `usbser.sys` / Linux `cdc_acm`)
-    paired with SMP-safe all-8-CPU `JXLG` + 256 KiB live kernel log ring
-    (`PE_j716f_klog_read`), live EPSS MHz inspection (`cpufreq`), hands-free
-    `reboot bootloader` via PM8150 SPMI + IMEM, GSC1 PNG framebuffer snapshots
-    (`scripts/j716f-usb-debug.py`), and read-only SPMI PM8150B fuel gauge / SMB5
-    charger `IOPMPowerSource` provider (`j716f-battery=1`).
+  - **Native Apple USB, Clean Shutdown & PM8150B Battery (verified on hardware)**:
+    Native Apple USB device mode (`usb=1`, `AppleUSBXDCI` + `AppleUSBDeviceMux`,
+    Stage-1 WB-IS SMMU context for USB0 SID `0x0000`, PC iPad enumeration) and
+    OTG Host 5V VBUS (`PM8150B` GPIO 2 + SMB5 DCDC boost) with Host↔Device
+    hot-plug switching, fallback bare-metal DWC3 USB CDC-ACM diagnostic terminal
+    (`j716f-usb=1`, pass `--kernel-arg=usb=0` for COM9), clean iPadOS
+    Slide-to-Power-Off PSCI shutdown (`J716fPowerControl`, single-Power long-press
+    chord, `j716f-union-root-checkdirs-refcount.patch`), and SPMI PM8150B fuel
+    gauge / SMB5 charger `IOPMPowerSource` provider (`j716f-battery=1`).
   - **Adreno 650 GPU (Phase 1–4c Metal 3D acceleration verified on hardware)**:
     Hardware-verified GMU cold-start + HFI + GX 670 MHz power-on, KGSL SMMU
     `ArmSmmu4K` Bank 1/0 contexts, A650 SQE/CP Ring 0, retail TrustZone PAS 13
@@ -135,8 +137,9 @@ scripts/
     coexisting with `BTAudioHALPlugin.driver`; verified live stereo output +
     Safari WebKit microphone capture `in_pk=24514`, `in_miss=0`, `err=0`).
 
-Next milestones: native USB (`QcomDwc3`) and SLPI sensors. See
-[porting.toml](porting.toml) for the full structured per-area record.
+Next milestones: full OTG USB data device verification, `ArmCpu` platform
+sleep/wake, Adreno 650 GPU DCVS + shader cache pre-warming, and SLPI sensors.
+See [porting.toml](porting.toml) for the full structured per-area record.
 
 ## Building with Official `./unixnu`
 

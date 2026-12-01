@@ -1,0 +1,28 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -2501,6 +2501,15 @@
+ 	vnode_t old_cvp = NULL;
+ 	vnode_t old_rvp = NULL;
+ 
++	/*
++	 * set_rootvnode() points kernproc->p_fd.fd_cdir at rootvnode while borrowing
++	 * rootvnode's single usecount reference. Updating kernproc here would drop an
++	 * extra usecount on olddp when checkdirs() also swaps rootvnode below.
++	 */
++	if (p == kernproc && olddp == rootvnode) {
++		return PROC_RETURNED;
++	}
++
+ 	/*
+ 	 * XXX Also needs to iterate each thread in the process to see if it
+ 	 * XXX is using a per-thread current working directory, and, if so,
+@@ -2606,6 +2615,9 @@
+ 		lck_rw_lock_exclusive(&rootvnode_rw_lock);
+ 		tvp = rootvnode;
+ 		rootvnode = newdp;
++		if (kernproc->p_fd.fd_cdir == olddp) {
++			kernproc->p_fd.fd_cdir = newdp;
++		}
+ 		lck_rw_unlock_exclusive(&rootvnode_rw_lock);
+ 		vnode_rele(tvp);
+ 	}

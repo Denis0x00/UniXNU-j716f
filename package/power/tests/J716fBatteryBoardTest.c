@@ -52,6 +52,26 @@ int main(void) {
     const uint8_t b[2] = {0x34u, 0x12u};
     assert(battery_u16(b) == 0x1234u);
 
+    // 8. PM8150B Type-C DRP USB role classification (Detached / Device / Host)
+    assert(BAT_SMB_TYPEC_SNK_STS == 0x06u);
+    assert(BAT_SMB_TYPEC_SRC_STS == 0x08u);
+    assert(BAT_SMB_TYPEC_MISC_STS == 0x0Bu);
+    assert(BAT_SMB_TYPEC_SRC_RD_RA_VCONN == (1u << 2));
+    assert(BAT_SMB_TYPEC_SRC_RD_OPEN == (1u << 3));
+    assert(battery_usb_role(0u, 0u) == 0);
+    assert(battery_usb_role(BAT_SMB_USBIN_PLUGIN, 0u) == 1);
+    assert(battery_usb_role(BAT_SMB_USBIN_PLUGIN, BAT_SMB_TYPEC_CC_ATTACHED) == 1);
+    assert(battery_usb_role(0u, BAT_SMB_TYPEC_CC_ATTACHED | BAT_SMB_TYPEC_SNK_SRC_MODE) == 2);
+    // Source/DFP (Host) takes precedence even if OTG 5V boost reflects back onto USBIN
+    assert(battery_usb_role(BAT_SMB_USBIN_PLUGIN, BAT_SMB_TYPEC_CC_ATTACHED | BAT_SMB_TYPEC_SNK_SRC_MODE) == 2);
+    // SNK_SRC_MODE without CC_ATTACHED does not trigger false Host mode
+    assert(battery_usb_role(0u, BAT_SMB_TYPEC_SNK_SRC_MODE) == 0);
+    // TYPE_C_SRC_STATUS Rd/Open or Rd/Ra detects Host mode even before SNK_SRC_MODE latches
+    assert(battery_usb_role_ex(0u, 0u, BAT_SMB_TYPEC_SRC_RD_OPEN) == 2);
+    assert(battery_usb_role_ex(0u, 0u, BAT_SMB_TYPEC_SRC_RD_RA_VCONN) == 2);
+    // External host VBUS still wins if SRC_STS is stale and SNK_SRC_MODE is 0
+    assert(battery_usb_role_ex(BAT_SMB_USBIN_PLUGIN, 0u, BAT_SMB_TYPEC_SRC_RD_OPEN) == 1);
+
     printf("J716fBatteryBoardTest: PASS\n");
     return 0;
 }

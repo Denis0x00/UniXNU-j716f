@@ -35,11 +35,13 @@ extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService 
 extern "C" void j716f_keystore_probe(void);
 extern "C" void j716f_hid_input_probe(void);
 extern "C" void j716f_usb_debug_probe(void);
+extern "C" void j716f_native_usb_probe(void) __attribute__((weak_import));
 extern "C" void j716f_touch_probe(void);
 extern "C" void j716f_buttons_probe(void);
 extern "C" void j716f_cpufreq_probe(void);
 extern "C" void j716f_battery_probe(void);
 extern "C" void j716f_rtc_probe(void);
+extern "C" void j716f_power_control_install(void);
 extern "C" void j716f_gpu_probe(void);
 extern "C" void j716f_backlight_probe(void);
 extern "C" void j716f_dpu_probe(void);
@@ -327,11 +329,13 @@ void native_legacy_display_late_probe(void) {
   j716f_keystore_probe();
   j716f_hid_input_probe();
   j716f_usb_debug_probe();
+  if (&j716f_native_usb_probe) j716f_native_usb_probe();
   j716f_touch_probe();
   j716f_buttons_probe();
   j716f_cpufreq_probe();
   j716f_battery_probe();
   j716f_rtc_probe();
+  j716f_power_control_install();
   j716f_gpu_probe();
   j716f_backlight_probe();
   j716f_dpu_probe();

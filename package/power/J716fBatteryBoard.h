@@ -28,7 +28,9 @@
 #define BAT_PPID_SMB_DCDC  0x211u
 #define BAT_PPID_SMB_BATIF 0x212u
 #define BAT_PPID_SMB_USBIN 0x213u
+#define BAT_PPID_SMB_TYPEC 0x215u
 #define BAT_PPID_SMB_MISC  0x216u
+#define BAT_PPID_PM8150B_GPIO2 0x2C1u /* qcom,boost_en in TB-J716F stock DTB (active-high) */
 
 #define BAT_FG_MSOC         0x09u
 #define BAT_FG_MSOC_CP      0x0Au
@@ -53,8 +55,24 @@
 
 #define BAT_SMB_CHG_STAGE     0x06u
 #define BAT_SMB_CHG_ENABLE    0x42u
+#define BAT_SMB_DCDC_CMD_OTG  0x40u
+#define BAT_SMB_DCDC_OTG_CFG  0x53u
+#define BAT_SMB_DCDC_OTG_EN   (1u << 0)
+#define BAT_SMB_DCDC_OTG_SRC_HW (1u << 1)
 #define BAT_SMB_USBIN_RT_STS  0x10u
 #define BAT_SMB_BATIF_RT_STS  0x10u
+#define BAT_SMB_TYPEC_SNK_STS 0x06u
+#define BAT_SMB_TYPEC_SRC_STS 0x08u
+#define BAT_SMB_TYPEC_MISC_STS 0x0Bu
+#define BAT_SMB_TYPEC_MODE_CFG 0x44u
+#define BAT_SMB_TYPEC_CC_ATTACHED  (1u << 0)
+#define BAT_SMB_TYPEC_CC_ORIENT    (1u << 1)
+#define BAT_SMB_TYPEC_SNK_SRC_MODE (1u << 6)
+#define BAT_SMB_TYPEC_SRC_RD_RA_VCONN (1u << 2)
+#define BAT_SMB_TYPEC_SRC_RD_OPEN     (1u << 3)
+#define BAT_SMB_TYPEC_EN_SNK_ONLY  (1u << 1)
+#define BAT_SMB_TYPEC_EN_SRC_ONLY  (1u << 2)
+#define BAT_SMB_TYPEC_DISABLE_CMD  (1u << 7)
 #define BAT_SMB_WDOG_CFG      0x53u
 #define BAT_SMB_STAGE_TRICKLE   1u
 #define BAT_SMB_STAGE_TAPER     4u
@@ -105,6 +123,30 @@ static inline int battery_charging(unsigned stage) {
 
 static inline uint16_t battery_u16(const uint8_t *bytes) {
     return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
+}
+
+/* Returns USB role from PM8150B SMB5 USBIN_RT_STS + TYPE_C_MISC_STATUS + TYPE_C_SRC_STATUS:
+ *   2 = Host (DFP / Source, Type-C CC attached with SNK_SRC_MODE=1 or Rd/Open / Rd/Ra without external VBUS)
+ *   1 = Device (UFP / Sink, external VBUS present)
+ *   0 = Detached
+ */
+static inline int battery_usb_role_ex(uint8_t usbin_rt_sts, uint8_t typec_misc_sts, uint8_t typec_src_sts) {
+    if ((typec_misc_sts & BAT_SMB_TYPEC_CC_ATTACHED) &&
+        (typec_misc_sts & BAT_SMB_TYPEC_SNK_SRC_MODE)) {
+        return 2;
+    }
+    if ((typec_src_sts & (BAT_SMB_TYPEC_SRC_RD_OPEN | BAT_SMB_TYPEC_SRC_RD_RA_VCONN)) &&
+        !(usbin_rt_sts & BAT_SMB_USBIN_PLUGIN)) {
+        return 2;
+    }
+    if (usbin_rt_sts & BAT_SMB_USBIN_PLUGIN) {
+        return 1;
+    }
+    return 0;
+}
+
+static inline int battery_usb_role(uint8_t usbin_rt_sts, uint8_t typec_misc_sts) {
+    return battery_usb_role_ex(usbin_rt_sts, typec_misc_sts, 0u);
 }
 
 #endif // J716F_BATTERY_BOARD_H

@@ -140,6 +140,8 @@ jobs:
           test -f "$TREE/kits/j716f/power/J716fBattery.cpp"
           test -f "$TREE/kits/j716f/power/J716fRtc.cpp"
           test -f "$TREE/kits/j716f/power/J716fRtcBoard.h"
+          test -f "$TREE/kits/j716f/power/J716fPowerControl.c"
+          test -f "$TREE/kits/j716f/power/J716fPowerControlCore.h"
           test -f "$TREE/kits/j716f/gpu/J716fGpuProbe.cpp"
           test -f "$TREE/kits/j716f/gpu/J716fA650Gmu.c"
           test -f "$TREE/kits/j716f/gpu/J716fA650GmuContext.c"
@@ -149,6 +151,9 @@ jobs:
           test -f "$TREE/kits/ArmSmmu4K/ArmSmmu4K.h"
           test -f "$TREE/kits/ArmSmmu4K/ArmSmmu4KStreams.c"
           test -f "$TREE/kits/j716f/usb/J716fUsbDebugCdc.cpp"
+          test -f "$TREE/kits/j716f/usb/J716fUsbSmmu.h"
+          test -f "$TREE/kits/j716f/usb/J716fQcomDwc3.cpp"
+          test -f "$TREE/kits/j716f/usb/J716fUsbProbe.cpp"
           test -f "$TREE/kits/j716f/audio/J716fAudioBoard.h"
           test -f "$TREE/kits/j716f/audio/J716fFat16.c"
           test -f "$TREE/kits/j716f/audio/J716fCs35l41.c"
@@ -157,7 +162,10 @@ jobs:
           test -f "$TREE/scripts/build-j716f-storage-active.py"
           test -f "$TREE/scripts/build-j716f-display-keystore.py"
           test -f "$TREE/scripts/build-j716f-ath11k-wifi.py"
+          test -f "$TREE/scripts/j716f-emit-prelink.py"
           test -f "$TREE/patches/xnu/j716f-staged-apps-union.patch"
+          test -f "$TREE/patches/xnu/j716f-union-statfs-fsid.patch"
+          test -f "$TREE/patches/xnu/j716f-union-root-checkdirs-refcount.patch"
 
           # Stage 6 minimal bring-up baseline (preserved; omit --os so active defconfig is not overridden by [package.defconfig])
           ./unixnu defconfig j716f_stage6_defconfig -D "$DEVICE"
@@ -419,6 +427,27 @@ jobs:
             -o "$OUT/test_audio"
           "$OUT/test_audio"
 
+          echo "=== Test 21: J716fUsbSmmu (SM8250 USB0 SID 0x0000 Stage-1 WB-IS identity planner & UEFI SMR reuse) ==="
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I"device/package/usb" \
+            "device/package/usb/tests/J716fUsbSmmuTest.c" \
+            -o "$OUT/test_usb_smmu"
+          "$OUT/test_usb_smmu"
+
+          echo "=== Test 22: J716fButtonsCore (PM8150 debounce + single-Power long-press Power+VolUp shutdown chord) ==="
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I"device/package/input" \
+            "device/package/input/tests/J716fButtonsCoreTest.c" \
+            -o "$OUT/test_buttons_core"
+          "$OUT/test_buttons_core"
+
+          echo "=== Test 23: J716fPowerControl (PE_halt_restart PSCI SYSTEM_OFF/SYSTEM_RESET dispatch & panic guard) ==="
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I"device/package/power" \
+            "device/package/power/tests/J716fPowerControlTest.c" \
+            -o "$OUT/test_power_control"
+          "$OUT/test_power_control"
+
       - name: Run upstream GopFramebuffer sanitizer regression checks
         run: |
           set -euo pipefail
@@ -439,6 +468,6 @@ jobs:
             echo '## J716F Device CI'
             echo '- Official `./unixnu` Format 2 `defconfig`, `status`, `tree`, and `build package` passed'
             echo '- `dts/j716f.dts` compiled with `dtc` and converted to valid Apple Device Tree (ADT)'
-            echo '- All 20 C/C++ ASan/UBSan storage/SMMU/SHNGROOT/persistent-store/USB/battery/GPU/GMU/CP/ZAP/backlight/DPU/WCN/BT-Type0/RTC/Audio unit tests compiled and passed'
+            echo '- All 23 C/C++ ASan/UBSan storage/SMMU/SHNGROOT/persistent-store/USB/battery/GPU/GMU/CP/ZAP/backlight/DPU/WCN/BT-Type0/RTC/Audio/USB-SMMU/Buttons/PowerControl unit tests compiled and passed'
             echo '- Python Data seed, Phase 4b GPU packer, & USB GSC1 wire tests and `porting.toml` schema validation passed'
           } >> "$GITHUB_STEP_SUMMARY"

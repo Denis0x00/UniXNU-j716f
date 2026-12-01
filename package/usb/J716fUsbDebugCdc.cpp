@@ -51,6 +51,12 @@ extern int j716f_audio_amp_probe_now(void) __attribute__((weak_import));
 extern int j716f_audio_play_tone_now(void) __attribute__((weak_import));
 extern int j716f_audio_service_start_now(void) __attribute__((weak_import));
 extern int j716f_audio_mic_test_now(uint32_t dmic_idx) __attribute__((weak_import));
+extern void j716f_dwc3_smmu_probe_ro(char *out, size_t cap) __attribute__((weak_import));
+extern void j716f_dwc3_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern void j716f_battery_usb_diag_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern void j716f_power_control_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern int j716f_native_usb_load_kexts(char *out, size_t cap) __attribute__((weak_import));
+extern bool j716f_native_usb_run_interactive(unsigned fallbackSec) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
 
 extern volatile uint32_t armcpu_smp_running __attribute__((weak_import));
@@ -579,6 +585,7 @@ struct TerminalSession {
     uint64_t lastEnumTick              = 0;
     bool logStreamEnabled              = true;
     uint8_t pendingRebootAction        = kRebootNone;
+    uint32_t pendingUsbdGoSec          = 0;
     char cmdLine[256]                  = {};
     unsigned cmdLen                    = 0;
 };
@@ -759,6 +766,10 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         }
         if (&j716f_rtc_snapshot) {
             j716f_rtc_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        }
+        if (&j716f_power_control_snapshot) {
+            j716f_power_control_snapshot(buf, sizeof(buf));
             s.reply.writeStr(buf);
         }
         if (&j716f_vm_diag_read) {
@@ -976,6 +987,10 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(buf);
         } else {
             s.reply.writeStr("[usb] BATTERY: unavailable\r\n");
+        }
+        if (&j716f_battery_usb_diag_snapshot) {
+            j716f_battery_usb_diag_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "rtc") || strEq(raw, "rtc.status")) {
         if (&j716f_rtc_snapshot) {
@@ -1382,6 +1397,46 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strEq(raw, "reboot.probe")) {
         usbRebootModeOp(false, 0u, 0u, buf, sizeof(buf));
         s.reply.writeStr(buf);
+        if (&j716f_power_control_snapshot) {
+            j716f_power_control_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "usbd") || strEq(raw, "usbd status")) {
+        if (&j716f_dwc3_snapshot) {
+            j716f_dwc3_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usbd] not linked\r\n");
+        }
+        if (&j716f_battery_usb_diag_snapshot) {
+            j716f_battery_usb_diag_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "usbd smmu")) {
+        if (&j716f_dwc3_smmu_probe_ro) {
+            j716f_dwc3_smmu_probe_ro(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usbd] not linked\r\n");
+        }
+    } else if (strEq(raw, "usbd kext")) {
+        if (&j716f_native_usb_load_kexts) {
+            (void)j716f_native_usb_load_kexts(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usbd] not linked\r\n");
+        }
+    } else if (strEq(raw, "usbd go") || strStarts(raw, "usbd go ")) {
+        unsigned sec = 35u;
+        if (strStarts(raw, "usbd go ")) {
+            const char *p = raw + 8;
+            bool ok = false;
+            const uint32_t v = parseUint(p, &ok);
+            if (ok && v >= 5u && v <= 120u) sec = v;
+        }
+        s.pendingUsbdGoSec = sec;
+        snprintf(buf, sizeof(buf), "[usbd] yielding COM9 to native AppleUSBXDCI (auto-fallback=%us)...\r\n", sec);
+        s.reply.writeStr(buf);
     } else if (strEq(raw, "reboot") || strEq(raw, "reboot normal") ||
                strEq(raw, "reboot bootloader") || strEq(raw, "reboot fastboot") ||
                strEq(raw, "reboot recovery") ||
@@ -1758,6 +1813,30 @@ static void usbDebugThread(void *arg, wait_result_t waitResult) {
             }
         }
 
+        if (s->pendingUsbdGoSec != 0u &&
+            (!s->hw.configured || !s->hw.hostReady || (s->reply.used == 0 && !s->hw.ep3Busy))) {
+            const unsigned sec = s->pendingUsbdGoSec;
+            s->pendingUsbdGoSec = 0u;
+            IOSleep(80);
+            s->hw.wr(DWC3_DCTL, s->hw.rd(DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
+            s->hw.configured = 0;
+            s->hw.hostReady = false;
+            s->hw.ep2Armed = false;
+            s->hw.ep3Busy = false;
+            IOSleep(100);
+            const bool ok = (&j716f_native_usb_run_interactive) ? j716f_native_usb_run_interactive(sec) : false;
+            if (ok) {
+                IOLog("[J716F usb] native AppleUSBXDCI active; CDC-ACM thread sleeping\n");
+                for (;;) IOSleep(60000);
+            }
+            IOLog("[J716F usb] native USB returned false; restoring COM9 CDC-ACM\n");
+            s->hw.phyInitMode = 1u;
+            (void)usbConfigureSmmuBypass(s->hw);
+            (void)bringUpController(*s);
+            s->hw.needReplay = true;
+            continue;
+        }
+
         if (s->pendingRebootAction != kRebootNone &&
             (!s->hw.configured || !s->hw.hostReady || (s->reply.used == 0 && !s->hw.ep3Busy))) {
             IOSleep(50);
@@ -1782,8 +1861,25 @@ static void usbDebugThread(void *arg, wait_result_t waitResult) {
 
 } // namespace
 
+extern "C" void j716f_usb_debug_start_fallback(void) {
+    static int fallbackStarted = 0;
+    if (__atomic_exchange_n(&fallbackStarted, 1, __ATOMIC_ACQ_REL)) return;
+    IOLog("[J716F usb] starting COM9 CDC-ACM fallback after native USB failure\n");
+    j716f_usb_stage = 1;
+    usbVoteRpmhRailsOnce();
+    thread_t th = nullptr;
+    if (kernel_thread_start(usbDebugThread, nullptr, &th) == KERN_SUCCESS && th) {
+        thread_deallocate(th);
+    }
+}
+
 extern "C" void j716f_usb_debug_probe(void) {
     static int started = 0;
+    unsigned nativeUsb = 0;
+    if (PE_parse_boot_argn("usb", &nativeUsb, sizeof(nativeUsb)) && nativeUsb) {
+        IOLog("[J716F usb] bare-metal CDC-ACM yielded to native usb=%u\n", nativeUsb);
+        return;
+    }
     unsigned enable = 0;
     if (!PE_parse_boot_argn("j716f-usb", &enable, sizeof(enable)) || !enable) {
         return;

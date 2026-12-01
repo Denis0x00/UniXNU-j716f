@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // TB-J716F hardware buttons (PM8150 PON Power/VolDown + GPIO6 VolUp via SPMI observer).
 // Enables when j716f-buttons=1, buttons=1, or pipa-buttons=1 is present.
+// Long-pressing Power alone synthesizes the iPadOS home-button-type=2 Power+VolUp shutdown chord
+// (disable with j716f-power-hold=0).
 #include <stdint.h>
 #include "J716fButtonsCore.h"
 
@@ -30,6 +32,7 @@ extern volatile uint32_t native_touch_injecting;
 
 volatile uint32_t j716f_buttons_changes = 0;
 volatile uint32_t j716f_buttons_mask = 0;
+volatile uint32_t j716f_buttons_power_chords = 0;
 volatile int j716f_buttons_error = 0;
 static volatile uint32_t g_swipe_busy = 0;
 
@@ -126,8 +129,10 @@ static void buttons_thread(void *parameter, int wait_result) {
            read8(gpio, BTN_GPIO_EN_CTL, &enable) |
            read8(pon, BTN_RT_STS, &pon_sts) |
            read8(gpio, BTN_RT_STS, &gpio_sts);
-  IOLog("[J716F btn] started rc=%d gpio6=%02x/%02x mode=%02x pull=%02x en=%02x sts=%02x pon=%02x\n",
-        rc, type, subtype, mode, pull, enable, gpio_sts, pon_sts);
+  unsigned power_hold_enabled = 1U;
+  PE_parse_boot_argn("j716f-power-hold", &power_hold_enabled, sizeof(power_hold_enabled));
+  IOLog("[J716F btn] started rc=%d gpio6=%02x/%02x mode=%02x pull=%02x en=%02x sts=%02x pon=%02x pwr_hold=%u\n",
+        rc, type, subtype, mode, pull, enable, gpio_sts, pon_sts, power_hold_enabled ? 1U : 0U);
   j716f_buttons_changes = 1U;
   if (rc) {
     j716f_buttons_error = -5;
@@ -135,27 +140,25 @@ static void buttons_thread(void *parameter, int wait_result) {
   }
 
   struct buttons_debounce d = {0, 0, 0};
+  struct buttons_power_hold ph = {BTN_PH_IDLE, 0U, 0U};
   uint32_t errors = 0;
   uint32_t combo_ticks = 0;
+  uint32_t reported_mask = 0;
+  uint32_t last_chords = 0;
   for (;;) {
     IOSleep(POLL_MS);
     if (read8(pon, BTN_RT_STS, &pon_sts) || read8(gpio, BTN_RT_STS, &gpio_sts)) {
       ++errors;
       continue;
     }
-    int changed = buttons_debounce_step(&d, buttons_mask(pon_sts, gpio_sts), 2U);
+    (void)buttons_debounce_step(&d, buttons_mask(pon_sts, gpio_sts), 2U);
     j716f_buttons_mask = d.stable;
 
+    uint32_t effective_phys = d.stable;
     if ((d.stable & BTN_COMBO_MASK) == BTN_COMBO_MASK) {
       if (combo_ticks < 1000U) ++combo_ticks;
-      if (changed) {
-        void (*cb)(void *, uint32_t) = __atomic_load_n(&g_btn_sink, __ATOMIC_ACQUIRE);
-        if (cb) cb(__atomic_load_n(&g_btn_sink_context, __ATOMIC_ACQUIRE), d.stable & ~BTN_COMBO_MASK);
-      }
-      continue;
-    }
-
-    if (combo_ticks > 0U) {
+      effective_phys = d.stable & ~BTN_COMBO_MASK;
+    } else if (combo_ticks > 0U) {
       uint32_t held = combo_ticks;
       combo_ticks = 0U;
       if (held < 150U && __atomic_exchange_n(&g_swipe_busy, 1U, __ATOMIC_ACQ_REL) == 0U) {
@@ -168,12 +171,19 @@ static void buttons_thread(void *parameter, int wait_result) {
       }
     }
 
-    if (!changed) continue;
+    uint32_t next_report = buttons_power_hold_step(&ph, effective_phys, power_hold_enabled != 0U);
+    if (ph.chord_triggers != last_chords) {
+      last_chords = ph.chord_triggers;
+      j716f_buttons_power_chords = last_chords;
+      IOLog("[J716F btn] long-press power -> Power+VolUp shutdown chord (count=%u)\n", last_chords);
+    }
+    if (next_report == reported_mask) continue;
+    reported_mask = next_report;
     void (*cb)(void *, uint32_t) = __atomic_load_n(&g_btn_sink, __ATOMIC_ACQUIRE);
-    if (cb) cb(__atomic_load_n(&g_btn_sink_context, __ATOMIC_ACQUIRE), d.stable);
-    if (j716f_buttons_changes < 16U) {
-      IOLog("[J716F btn] mask=0x%x pon=%02x gpio6=%02x sink=%d errs=%u\n",
-            d.stable, pon_sts, gpio_sts, cb != 0, errors);
+    if (cb) cb(__atomic_load_n(&g_btn_sink_context, __ATOMIC_ACQUIRE), reported_mask);
+    if (j716f_buttons_changes < 32U) {
+      IOLog("[J716F btn] phys=0x%x report=0x%x pon=%02x gpio6=%02x sink=%d errs=%u\n",
+            d.stable, reported_mask, pon_sts, gpio_sts, cb != 0, errors);
     }
     j716f_buttons_changes = j716f_buttons_changes + 1U;
   }
