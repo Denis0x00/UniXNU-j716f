@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: 0251c95b021d5bc023f388b63a5d9549106a6e99
+          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
           path: UniXNU
 
       - name: Initialize required GPU submodules
@@ -107,8 +107,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             UniXNU/build/adreno-metal-bridge/ios
-          key: j716f-gpu-bridge-${{ runner.os }}-1.98.0-0251c95b-a650-v3
+          key: j716f-gpu-bridge-${{ runner.os }}-1.98.0-13774047-a650-v4
           restore-keys: |
+            j716f-gpu-bridge-${{ runner.os }}-1.98.0-13774047-
             j716f-gpu-bridge-${{ runner.os }}-1.98.0-0251c95b-
             j716f-gpu-bridge-${{ runner.os }}-1.98.0-fdf81eaa-
             j716f-gpu-bridge-${{ runner.os }}-1.98.0-e7bddb9a-
