@@ -1376,6 +1376,12 @@ int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst) {
   return native_ufs_part_read(j716f_r41::kKnownLun, lba4k, count4k, dst) ? 0 : -5;
 }
 
+int j716f_ufs_read_lun0(uint64_t lba4k, uint32_t count4k, uint8_t *dst) {
+  if (!dst || count4k == 0u || count4k > 64u) return -22;
+  if (!j716f_r41_kernel::transport.online()) return -19;
+  return native_ufs_part_read(j716f_r41::kUserLun, lba4k, count4k, dst) ? 0 : -5;
+}
+
 int j716f_ufs_rtc_save(const uint8_t in64[64]) {
   using namespace j716f_ram_store;
   if (!in64) return -22;
@@ -1463,6 +1469,8 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
           "com.apple.duetexpertd",
           "com.apple.modelcatalogd",
       };
+      unsigned sensors = 0;
+      PE_parse_boot_argn("j716f-sensors", &sensors, sizeof(sensors));
       unsigned pos = 0;
       auto append = [&](const char *s) {
         while (*s && pos + 1u < sizeof(policy)) policy[pos++] = *s++;
@@ -1470,6 +1478,9 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
       append(kHead);
       if (lite) {
         for (const char *job : kLiteJobs) {
+          /* CoreMotion CLOrientationNotifier runs inside locationd and drives
+           * backboardd screen auto-rotation when SLPI sensors are active. */
+          if (sensors >= 2u && strcmp(job, "com.apple.locationd") == 0) continue;
           append("<key>");
           append(job);
           append("</key><true/>");

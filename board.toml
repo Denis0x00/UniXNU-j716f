@@ -203,6 +203,7 @@ kernel_args = [
   "no-lc=1",
   "j716f-backlight=1",
   "j716f-audio=1",
+  "j716f-sensors=2",
 ]
 timeout = 1
 boot_menu_theme = "oc-like"

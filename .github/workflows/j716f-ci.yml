@@ -162,6 +162,14 @@ jobs:
           test -f "$TREE/kits/j716f/audio/J716fCs35l41.c"
           test -f "$TREE/kits/j716f/audio/J716fQ6Apr.c"
           test -f "$TREE/kits/j716f/audio/J716fAdspProbe.cpp"
+          test -f "$TREE/kits/j716f/sensors/J716fSlpiBoard.h"
+          test -f "$TREE/kits/j716f/sensors/J716fQrtrCore.h"
+          test -f "$TREE/kits/j716f/sensors/J716fQrtrCore.c"
+          test -f "$TREE/kits/j716f/sensors/J716fFastRpcCore.h"
+          test -f "$TREE/kits/j716f/sensors/J716fFastRpcCore.c"
+          test -f "$TREE/kits/j716f/sensors/J716fExt4Ro.h"
+          test -f "$TREE/kits/j716f/sensors/J716fExt4Ro.c"
+          test -f "$TREE/kits/j716f/sensors/J716fSlpiProbe.cpp"
           test -f "$TREE/scripts/build-j716f-storage-active.py"
           test -f "$TREE/scripts/build-j716f-display-keystore.py"
           test -f "$TREE/scripts/build-j716f-ath11k-wifi.py"
@@ -466,6 +474,23 @@ jobs:
             -o "$OUT/test_gpu_dcvs"
           "$OUT/test_gpu_dcvs"
 
+          echo "=== Test 26: J716fQrtrCore (SM8250 SLPI QRTR v1 + QMI + SEE Protobuf + orientation hysteresis filter) ==="
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I"device/package/sensors" \
+            "device/package/sensors/J716fQrtrCore.c" \
+            "device/package/sensors/tests/J716fQrtrCoreTest.c" \
+            -lm -o "$OUT/test_qrtr_core"
+          "$OUT/test_qrtr_core"
+
+          echo "=== Test 27: J716fFastRpcExt4 (SM8250 SLPI FastRPC apps_std RPC + read-only ext4 persist/vendor reader) ==="
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I"device/package/sensors" \
+            "device/package/sensors/J716fFastRpcCore.c" \
+            "device/package/sensors/J716fExt4Ro.c" \
+            "device/package/sensors/tests/J716fFastRpcExt4Test.c" \
+            -o "$OUT/test_fastrpc_ext4"
+          "$OUT/test_fastrpc_ext4"
+
       - name: Run upstream GopFramebuffer sanitizer regression checks
         run: |
           set -euo pipefail
@@ -486,6 +511,6 @@ jobs:
             echo '## J716F Device CI'
             echo '- Official `./unixnu` Format 2 `defconfig`, `status`, `tree`, and `build package` passed'
             echo '- `dts/j716f.dts` compiled with `dtc` and converted to valid Apple Device Tree (ADT)'
-            echo '- All 25 C/C++ ASan/UBSan storage/SMMU/SHNGROOT/persistent-store/USB/battery/GPU/GMU/CP/ZAP/DCVS/backlight/DPU/WCN/BT-Type0/RTC/Audio/USB-SMMU/Buttons/PowerControl/SleepCore unit tests compiled and passed'
+            echo '- All 27 C/C++ ASan/UBSan storage/SMMU/SHNGROOT/persistent-store/USB/battery/GPU/GMU/CP/ZAP/DCVS/backlight/DPU/WCN/BT-Type0/RTC/Audio/USB-SMMU/Buttons/PowerControl/SleepCore/SLPI-QRTR/FastRPC-Ext4 unit tests compiled and passed'
             echo '- Python Data seed, Phase 4b GPU packer, & USB GSC1 wire tests and `porting.toml` schema validation passed'
           } >> "$GITHUB_STEP_SUMMARY"

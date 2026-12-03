@@ -27,6 +27,7 @@ package/power/                 # SM8250-AC EPSS 3-domain CPUfreq + L3 (cpufreq=4
 package/gpu/                   # Adreno 650 v2.0 Phase 1..4c KMD (GMU, ArmSmmu4K, CP, TZ PAS 13 ZAP, Ring/IRQ, AGXAccelerator)
 package/wireless/              # QCA6390 Wi-Fi 6 (ath11k + MHI/BHIe + QRTR/QMI + en0) & Bluetooth 5.2 (GENI UART6 IBS + Skywalk + BlueTool/Type0)
 package/audio/                 # SM8250 ADSP/LPASS PIL + 4x CS35L41 + Bolero DMIC0..3 + QDSP6 APR v2 + J716fAudio CoreAudio IOService
+package/sensors/               # SM8250 SLPI/SSC PIL + FastRPC read-only ext4 + QRTR/QMI/SEE (BMI220 accel/gyro, ALS, calibrated orient HID)
 hal/                           # iPadOS 17 full-duplex CoreAudio AudioServerPlugIn (J716fAudio.driver: stereo speakers + mono mic)
 package/usb/                   # Native Apple USB (AppleUSBXDCI/AppleUSBXHCI, usb=1) & bare-metal DWC3 CDC-ACM debug terminal (j716f-usb=1)
 socs/sm8250/                   # SM8250 SoC config, DTSI, SMP/Edge patches, UFS HCI/SMMU & GENI UART library + host tests
@@ -112,14 +113,17 @@ scripts/
     Slide-to-Power-Off PSCI shutdown (`J716fPowerControl`, single-Power long-press
     chord, `j716f-union-root-checkdirs-refcount.patch`), and SPMI PM8150B fuel
     gauge / SMB5 charger `IOPMPowerSource` provider (`j716f-battery=1`).
-  - **Adreno 650 GPU (Phase 1–4c Metal 3D acceleration verified on hardware)**:
+  - **Adreno 650 GPU (Phase 1–4c Metal 3D acceleration, GMU DCVS & PrimeShaders verified on hardware)**:
     Hardware-verified GMU cold-start + HFI + GX 670 MHz power-on, KGSL SMMU
     `ArmSmmu4K` Bank 1/0 contexts, A650 SQE/CP Ring 0, retail TrustZone PAS 13
     ZAP authentication (`trust=1->0`), GPU SPI 300 IRQ, per-process TTBR0
     switching (`CP_SMMU_TABLE_UPDATE`), `NativeAdrenoMetal.bundle` + Mesa Turnip
     + `metal2vulkan` 3D Metal rendering of iPadOS 17.7.11 SpringBoard/Lock Screen,
-    `fb-gpu=1` 90 Hz GPU scanout, and RW-import hardware IO-coherence (submit
-    latency cut 164× to ~21 us, 0 CP/SMMU faults).
+    `fb-gpu=1` 90 Hz GPU scanout, RW-import hardware IO-coherence (submit
+    latency cut 164× to ~21 us, 0 CP/SMMU faults), opt-in 7-OPP GMU XO
+    busy-counter DCVS (`gpu-dcvs=1`, 305–670 MHz), and 164-library
+    `PrimeShaders` persistent cache pre-warming. GPU addon CI is pinned to
+    upstream `UniXNU@13774047` (`AdrenoMetal@bfb49d4e`).
   - **QCA6390 Wi-Fi 6 & Native Bluetooth 5.2 (verified on hardware)**:
     Hardware-verified QCA6390 PCIe0 (`17cb:1101`) MHI/BHIe Mission Mode, QRTR/QMI
     WLFW, freestanding Linux v7.0.14 `ath11k` + `mac80211/cfg80211` + `en0`
@@ -136,10 +140,27 @@ scripts/
     `J716fAudio.driver` CoreAudio AudioServerPlugIn (19.2 MHz clock patch,
     coexisting with `BTAudioHALPlugin.driver`; verified live stereo output +
     Safari WebKit microphone capture `in_pk=24514`, `in_miss=0`, `err=0`).
+  - **ArmCpu Platform Sleep/Wake (verified on hardware, opt-in `platform-sleep=1`)**:
+    Hardware-verified 4/4 consecutive sleep/wake cycles (`J716fSleep.cpp` +
+    `patches/xnu/j716f-platform-sleep.patch`, PM8150 PON KPDPWR_N via SPMI v5 +
+    PDC pin 1 -> GIC SPI 481 / INTID 513, backlight auto-restore, all 7
+    secondary cores restored cleanly via PSCI `CPU_ON` + native SGI 0 IPIs).
+  - **SM8250 SLPI/SSC Sensors (verified on hardware, default `j716f-sensors=2`)**:
+    Hardware-verified UFS LUN 4 `modem_a` split SLPI PIL boot (TZ PAS 12, 127 ms,
+    `stg=12 err=0`), FastRPC `apps_std` read-only ext4 `persist`/`vendor`
+    calibration server (`J716fFastRpcCore.c` + `J716fExt4Ro.c`), QRTR v1 / QMI /
+    SEE Protobuf live Bosch BMI220 accelerometer/gyroscope + ALS + calibrated
+    orientation streams (`bad=0`), and 3 Apple HID sensor devices bound to
+    `IOHIDEventDriver` (`sink=(1,1,1) drv=(1,1,1)`). Default `j716f-sensors=2`
+    enables landscape-safe `0° ↔ 180°` + flat auto-rotation (full 4-way opt-in
+    via `j716f-sensors=3` pending upstream `NativeAdrenoMetal`
+    `MTLTextureDescriptor.rotation` support for 90°/270° portrait compositing).
 
-Next milestones: full OTG USB data device verification, `ArmCpu` platform
-sleep/wake, Adreno 650 GPU DCVS + shader cache pre-warming, and SLPI sensors.
-See [porting.toml](porting.toml) for the full structured per-area record.
+All 14 structured areas in [porting.toml](porting.toml) are verified (12
+`device-verified` + 2 `host-verified`). Remaining optional polish: full OTG USB
+data device verification, splitting `socs/sm8250` into a standalone SoC feed,
+migrating runtime overlays to `[payload.runtime]`, and 90°/270° Metal texture
+rotation once upstream `NativeAdrenoMetal` supports it.
 
 ## Building with Official `./unixnu`
 

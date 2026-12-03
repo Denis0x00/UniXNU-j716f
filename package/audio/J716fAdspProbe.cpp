@@ -49,6 +49,7 @@ extern int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst)
     __attribute__((weak_import));
 extern int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *)
     __attribute__((weak_import));
+extern void j716f_slpi_on_ipcc(uint32_t ipcc_id) __attribute__((weak_import));
 }
 
 namespace {
@@ -428,6 +429,7 @@ void ipccIrqHandler(void *) {
         if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) ev |= kEvSmp2p;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) ev |= kEvGlink;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) ev |= kEvAop;
+        else if (&j716f_slpi_on_ipcc) j716f_slpi_on_ipcc(id);
     }
     ++g.ipccIrqs;
     if (ev) {
@@ -445,6 +447,7 @@ void drainIpccPolled() {
         if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) ev |= kEvSmp2p;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) ev |= kEvGlink;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) ev |= kEvAop;
+        else if (&j716f_slpi_on_ipcc) j716f_slpi_on_ipcc(id);
     }
     if (ev) __atomic_fetch_or(&g.pendingEv, ev, __ATOMIC_RELEASE);
 }
@@ -3105,6 +3108,126 @@ int j716f_audio_mic_test_now(uint32_t dmic_idx) {
     ensureLocks();
     IOLockLock(g.opLock);
     const int rc = captureMicTestLocked(dmic_idx);
+    IOLockUnlock(g.opLock);
+    return rc;
+}
+
+/* ---- Shared Qualcomm IPC/PM helpers for sibling subsystems (SLPI) ---- */
+int j716f_qcom_ipcc_enable(uint32_t client, uint32_t signal) {
+    ensureLocks();
+    IOLockLock(g.opLock);
+    if (!ensureCoreMapped()) {
+        IOLockUnlock(g.opLock);
+        return -12;
+    }
+    wr32(g.ipccW, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(client, signal));
+    if (!g.irqsAttached) {
+        wr32(g.ipccW, QCOM_IPCC_RECV_ENABLE, qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP));
+        if (&armcpu_spi_attach) {
+            (void)armcpu_spi_attach(32u + J716F_IPCC_GIC_SPI, false, ipccIrqHandler, nullptr, nullptr, nullptr);
+        }
+        g.irqsAttached = true;
+    }
+    IOLockUnlock(g.opLock);
+    return 0;
+}
+
+void j716f_qcom_ipcc_ring(uint32_t client, uint32_t signal) {
+    if (!g.ipccW.va) return;
+    ringIpcc(client, signal);
+}
+
+void j716f_qcom_ipcc_drain(void) {
+    if (!g.ipccW.va) return;
+    drainIpccPolled();
+}
+
+int j716f_qcom_aoss_qmp_send(const char *json) {
+    if (!json || !json[0]) return -22;
+    ensureLocks();
+    IOLockLock(g.opLock);
+    if (!ensureCoreMapped()) {
+        IOLockUnlock(g.opLock);
+        return -12;
+    }
+    if (g.qmp.state != QcomQmpOpen) {
+        qcom_qmp_init(&g.qmp, reinterpret_cast<volatile uint32_t *>(g.aossW.va), 0x400u, aopKickCb, nullptr);
+        const uint32_t t0 = nowMs();
+        while (nowMs() - t0 < 2000u) {
+            drainIpccPolled();
+            const int st = qcom_qmp_step(&g.qmp);
+            if (st == QcomQmpOpen) break;
+            if (st < 0) {
+                IOLockUnlock(g.opLock);
+                return st;
+            }
+            IOSleep(2);
+        }
+        if (g.qmp.state != QcomQmpOpen) {
+            IOLockUnlock(g.opLock);
+            return -110;
+        }
+    }
+    int rc = qcom_qmp_send(&g.qmp, json);
+    if (rc != QcomQmpSending) {
+        IOLockUnlock(g.opLock);
+        return rc;
+    }
+    const uint32_t t1 = nowMs();
+    while (nowMs() - t1 < 1500u) {
+        drainIpccPolled();
+        const int st = qcom_qmp_step(&g.qmp);
+        if (st == QcomQmpOpen) {
+            IOLockUnlock(g.opLock);
+            return 0;
+        }
+        if (st < 0) {
+            IOLockUnlock(g.opLock);
+            return st;
+        }
+        IOSleep(2);
+    }
+    qcom_qmp_abandon(&g.qmp);
+    IOLockUnlock(g.opLock);
+    return -110;
+}
+
+int j716f_qcom_vote_proxy_rails(int enable) {
+    ensureLocks();
+    IOLockLock(g.opLock);
+    if (!ensureCoreMapped()) {
+        IOLockUnlock(g.opLock);
+        return -12;
+    }
+    int rc = 0;
+    if (enable) {
+        if (!g.lcx.address || !g.lmx.address) {
+            uint8_t *dbCopy = static_cast<uint8_t *>(IOMalloc(J716F_CMD_DB_SIZE));
+            if (!dbCopy) {
+                IOLockUnlock(g.opLock);
+                return -12;
+            }
+            copyCmdDb(dbCopy);
+            uint32_t lcxIdx = 0u, lmxIdx = 0u;
+            if (qcom_cmd_db_find(dbCopy, J716F_CMD_DB_SIZE, "lcx.lvl", &g.lcx) == QcomRpmhOk &&
+                qcom_cmd_db_find(dbCopy, J716F_CMD_DB_SIZE, "lmx.lvl", &g.lmx) == QcomRpmhOk &&
+                qcom_rpmh_level_index(&g.lcx, J716F_ADSP_PROXY_CORNER, &lcxIdx) == QcomRpmhOk &&
+                qcom_rpmh_level_index(&g.lmx, J716F_ADSP_PROXY_CORNER, &lmxIdx) == QcomRpmhOk) {
+                rc = voteAdspProxyRails(lcxIdx, lmxIdx);
+            } else {
+                rc = -2;
+            }
+            IOFree(dbCopy, J716F_CMD_DB_SIZE);
+        } else {
+            uint32_t lcxIdx = 0u, lmxIdx = 0u;
+            if (qcom_rpmh_level_index(&g.lcx, J716F_ADSP_PROXY_CORNER, &lcxIdx) == QcomRpmhOk &&
+                qcom_rpmh_level_index(&g.lmx, J716F_ADSP_PROXY_CORNER, &lmxIdx) == QcomRpmhOk) {
+                rc = voteAdspProxyRails(lcxIdx, lmxIdx);
+            }
+        }
+    } else if (g.lcx.address && g.lmx.address) {
+        rc = voteAdspProxyRails(0u, 0u);
+    }
     IOLockUnlock(g.opLock);
     return rc;
 }

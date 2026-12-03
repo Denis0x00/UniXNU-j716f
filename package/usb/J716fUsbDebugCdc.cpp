@@ -51,6 +51,14 @@ extern int j716f_audio_amp_probe_now(void) __attribute__((weak_import));
 extern int j716f_audio_play_tone_now(void) __attribute__((weak_import));
 extern int j716f_audio_service_start_now(void) __attribute__((weak_import));
 extern int j716f_audio_mic_test_now(uint32_t dmic_idx) __attribute__((weak_import));
+extern void j716f_slpi_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern int j716f_slpi_survey_now(void) __attribute__((weak_import));
+extern int j716f_slpi_boot_now(void) __attribute__((weak_import));
+extern int j716f_slpi_suid_now(void) __attribute__((weak_import));
+extern int j716f_slpi_stream_now(void) __attribute__((weak_import));
+extern int j716f_slpi_auto_now(void) __attribute__((weak_import));
+extern int j716f_slpi_force_orient(uint32_t idx) __attribute__((weak_import));
+extern void j716f_hid_diag_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_dwc3_smmu_probe_ro(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_dwc3_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_battery_usb_diag_snapshot(char *out, size_t cap) __attribute__((weak_import));
@@ -1143,6 +1151,92 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(abuf);
         } else {
             s.reply.writeStr("[usb] AUDIO.MIC: unavailable\r\n");
+        }
+    } else if (strEq(raw, "sensor") || strEq(raw, "slpi")) {
+        if (&j716f_slpi_snapshot) {
+            static char sbuf[2560];
+            j716f_slpi_snapshot(sbuf, sizeof(sbuf));
+            s.reply.writeStr(sbuf);
+        } else {
+            s.reply.writeStr("[usb] SLPI: unavailable\r\n");
+        }
+    } else if (strEq(raw, "sensor.survey")) {
+        if (&j716f_slpi_survey_now && &j716f_slpi_snapshot) {
+            const int rc = j716f_slpi_survey_now();
+            snprintf(buf, sizeof(buf), "[usb] SENSOR.SURVEY: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char sbuf[2560];
+            j716f_slpi_snapshot(sbuf, sizeof(sbuf));
+            s.reply.writeStr(sbuf);
+        } else {
+            s.reply.writeStr("[usb] SENSOR.SURVEY: unavailable\r\n");
+        }
+    } else if (strEq(raw, "sensor.boot")) {
+        if (&j716f_slpi_boot_now && &j716f_slpi_snapshot) {
+            const int rc = j716f_slpi_boot_now();
+            snprintf(buf, sizeof(buf), "[usb] SENSOR.BOOT: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char sbuf[2560];
+            j716f_slpi_snapshot(sbuf, sizeof(sbuf));
+            s.reply.writeStr(sbuf);
+        } else {
+            s.reply.writeStr("[usb] SENSOR.BOOT: unavailable\r\n");
+        }
+    } else if (strEq(raw, "sensor.suid")) {
+        if (&j716f_slpi_suid_now && &j716f_slpi_snapshot) {
+            const int rc = j716f_slpi_suid_now();
+            snprintf(buf, sizeof(buf), "[usb] SENSOR.SUID: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char sbuf[2560];
+            j716f_slpi_snapshot(sbuf, sizeof(sbuf));
+            s.reply.writeStr(sbuf);
+        } else {
+            s.reply.writeStr("[usb] SENSOR.SUID: unavailable\r\n");
+        }
+    } else if (strEq(raw, "sensor.stream")) {
+        if (&j716f_slpi_stream_now && &j716f_slpi_snapshot) {
+            const int rc = j716f_slpi_stream_now();
+            snprintf(buf, sizeof(buf), "[usb] SENSOR.STREAM: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char sbuf[2560];
+            j716f_slpi_snapshot(sbuf, sizeof(sbuf));
+            s.reply.writeStr(sbuf);
+        } else {
+            s.reply.writeStr("[usb] SENSOR.STREAM: unavailable\r\n");
+        }
+    } else if (strEq(raw, "sensor.auto")) {
+        if (&j716f_slpi_auto_now && &j716f_slpi_snapshot) {
+            const int rc = j716f_slpi_auto_now();
+            snprintf(buf, sizeof(buf), "[usb] SENSOR.AUTO: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+            static char sbuf[2560];
+            j716f_slpi_snapshot(sbuf, sizeof(sbuf));
+            s.reply.writeStr(sbuf);
+        } else {
+            s.reply.writeStr("[usb] SENSOR.AUTO: unavailable\r\n");
+        }
+    } else if (raw[0] == 's' && raw[1] == 'e' && raw[2] == 'n' && raw[3] == 's' &&
+               raw[4] == 'o' && raw[5] == 'r' && raw[6] == '.' && raw[7] == 'o' &&
+               raw[8] == 'r' && raw[9] == 'i' && raw[10] == 'e' && raw[11] == 'n' &&
+               raw[12] == 't' && raw[13] == ' ' && raw[14] >= '0' && raw[14] <= '6') {
+        if (&j716f_slpi_force_orient && &j716f_slpi_snapshot) {
+            const uint32_t idx = static_cast<uint32_t>(raw[14] - '0');
+            const int rc = j716f_slpi_force_orient(idx);
+            snprintf(buf, sizeof(buf), "[usb] SENSOR.ORIENT(%u): rc=%d\r\n", idx, rc);
+            s.reply.writeStr(buf);
+            static char sbuf[2560];
+            j716f_slpi_snapshot(sbuf, sizeof(sbuf));
+            s.reply.writeStr(sbuf);
+        } else {
+            s.reply.writeStr("[usb] SENSOR.ORIENT: unavailable\r\n");
+        }
+    } else if (strEq(raw, "hid")) {
+        if (&j716f_hid_diag_snapshot) {
+            static char hbuf[2048];
+            j716f_hid_diag_snapshot(hbuf, sizeof(hbuf));
+            s.reply.writeStr(hbuf);
+        } else {
+            s.reply.writeStr("[usb] HID: unavailable\r\n");
         }
     } else if (strEq(raw, "wcn") || strEq(raw, "wcn.status")) {
         if (&j716f_wcn_snapshot) {

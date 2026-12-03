@@ -977,6 +977,11 @@ def main() -> None:
     audio_c_srcs = [audio_dir / n for n in audio_c_names]
     audio_probe_src = audio_dir / 'J716fAdspProbe.cpp'
     audio_service_src = audio_dir / 'J716fAudioService.cpp'
+    sensors_dir = ROOT / 'kits/j716f/sensors'
+    sensors_qrtr_src = sensors_dir / 'J716fQrtrCore.c'
+    sensors_ext4_src = sensors_dir / 'J716fExt4Ro.c'
+    sensors_frpc_src = sensors_dir / 'J716fFastRpcCore.c'
+    sensors_probe_src = sensors_dir / 'J716fSlpiProbe.cpp'
 
     for src in (
         legacy_src,
@@ -1378,6 +1383,10 @@ def main() -> None:
     audio_c_objs = [OUT / f'{s.stem}.o' for s in audio_c_srcs]
     audio_probe_obj = OUT / 'J716fAdspProbe.o'
     audio_service_late = OUT / 'J716fAudioService.late.o'
+    sensors_qrtr_obj = OUT / 'J716fQrtrCore.o'
+    sensors_ext4_obj = OUT / 'J716fExt4Ro.o'
+    sensors_frpc_obj = OUT / 'J716fFastRpcCore.o'
+    sensors_probe_obj = OUT / 'J716fSlpiProbe.o'
     smmu_objs = [OUT / f'{s.stem}.o' for s in smmu_srcs]
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
     usb_probe_obj = OUT / 'J716fUsbProbe.o'
@@ -1937,6 +1946,37 @@ def main() -> None:
         ['-I', str(audio_dir)],
         allow_warnings=False,
     )
+    compile_c_from_record(
+        c_record,
+        record,
+        sensors_qrtr_src,
+        sensors_qrtr_obj,
+        ['-I', str(sensors_dir)],
+        allow_warnings=False,
+    )
+    compile_c_from_record(
+        c_record,
+        record,
+        sensors_ext4_src,
+        sensors_ext4_obj,
+        ['-I', str(sensors_dir)],
+        allow_warnings=False,
+    )
+    compile_c_from_record(
+        c_record,
+        record,
+        sensors_frpc_src,
+        sensors_frpc_obj,
+        ['-I', str(sensors_dir)],
+        allow_warnings=False,
+    )
+    compile_cxx_from_record(
+        record,
+        sensors_probe_src,
+        sensors_probe_obj,
+        ['-I', str(sensors_dir), '-I', str(audio_dir), '-I', str(input_dir)],
+        allow_warnings=False,
+    )
 
     # 7. Archive libNativeLegacyDisplay.late.a and write build-report.json
     archive = OUT / 'libNativeLegacyDisplay.late.a'
@@ -1991,6 +2031,10 @@ def main() -> None:
         *audio_c_objs,
         audio_probe_obj,
         audio_service_late,
+        sensors_qrtr_obj,
+        sensors_ext4_obj,
+        sensors_frpc_obj,
+        sensors_probe_obj,
     ]
     run([ar, 'rcs', archive, *members])
 
@@ -2052,6 +2096,14 @@ def main() -> None:
         audio_probe_src,
         audio_service_src,
         audio_dir / 'J716fAudioAbi.h',
+        sensors_qrtr_src,
+        sensors_ext4_src,
+        sensors_frpc_src,
+        sensors_probe_src,
+        sensors_dir / 'J716fQrtrCore.h',
+        sensors_dir / 'J716fExt4Ro.h',
+        sensors_dir / 'J716fFastRpcCore.h',
+        sensors_dir / 'J716fSlpiBoard.h',
     ]
     def rel_key(p: Path) -> str:
         return os.path.relpath(p, ROOT)

@@ -4,7 +4,7 @@ schema_version = 1
 name = "j716f"
 soc = "SM8250"
 os_profile = "ipados-17.7.11-21H461"
-summary = "Lenovo Xiaoxin Pad Pro 2021 (TB-J716F, SM8250-AC) consolidated onto the official UniXNU Format 2 device repository layout alongside the companion UEFI repository (Denis0x00/uefi-j716f). Hardware-verified through UEFI oc-like menu, 4.25 GiB XNU RAM + 909 MiB dynamic GPU VRAM pool + 64 MiB 32-bit WCN DMA arena, retained early XNU logs (JXLG), bare-metal DWC3 USB CDC-ACM debug terminal, real iPadOS 17.7.11 APFS root mount, upstream ShengUfs-converged 8-slot concurrent UFS + SM8250 GIC SPI 265 IRQ + 25 GiB persistent UFS Data (data-persist=2) + OS staged_system_apps bindfs union (/Applications, owner-staged-apps=1), 8-core Kryo 585 SMP + Edge scheduler + SM8250-AC EPSS CPUfreq/L3 scaling, SM8250 PM8150 SPMI v5 RTC with UFS offset persistence, zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2), RM692E6 DSI0 DCS CoreBrightness backlight, Goodix GT7386 I2C touch, PM8150 SPMI hardware buttons, PM8150B battery/charger telemetry, Adreno 650 full KMD + AdrenoMetal/Turnip 3D acceleration, QCA6390 Wi-Fi 6 Linux v7.0.14 ath11k + mac80211/cfg80211 + wpa_supplicant 2.12 WPA2/DHCP live internet, QCA6390 native Bluetooth 5.2 (3.2 Mbps, IBS TX/RX, GENI UART6, Skywalk, BlueTool + QcaBTType0.dylib), and SM8250 ADSP full-duplex CoreAudio (4x CS35L41 quad speakers + Bolero DMIC built-in microphone + J716fAudio.driver coexisting with BTAudioHALPlugin). Next milestones: native USB (QcomDwc3) and SLPI sensors."
+summary = "Lenovo Xiaoxin Pad Pro 2021 (TB-J716F, SM8250-AC) consolidated onto the official UniXNU Format 2 device repository layout alongside the companion UEFI repository (Denis0x00/uefi-j716f). All 14 structured areas are verified (12 device-verified + 2 host-verified): UEFI oc-like menu, 4.50 GiB contiguous + outside-RAM adoption (~5.01 GiB usable XNU RAM) + 64 MiB 32-bit WCN DMA arena, retained early XNU logs (JXLG), bare-metal DWC3 USB CDC-ACM debug terminal, native Apple USB device mode (usb=1) + OTG 5V VBUS hot-plug, real iPadOS 17.7.11 APFS root mount, upstream ShengUfs-converged 8-slot concurrent UFS + SM8250 GIC SPI 265 IRQ + 25 GiB persistent UFS Data (data-persist=2) + swap, 8-core Kryo 585 SMP (native GICv3 SGI 0 IPIs) + Edge scheduler + SM8250-AC EPSS CPUfreq/L3 scaling, SM8250 PM8150 SPMI v5 RTC, clean PSCI shutdown, opt-in ArmCpu PR #7 platform sleep/wake, zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2), RM692E6 DSI0 DCS CoreBrightness backlight, Goodix GT7386 I2C touch, PM8150 SPMI hardware buttons, PM8150B battery/charger telemetry, Adreno 650 full KMD + AdrenoMetal/Turnip 3D acceleration + GMU DCVS + 164-lib PrimeShaders pre-warming, QCA6390 Wi-Fi 6 + native Bluetooth 5.2, SM8250 ADSP full-duplex CoreAudio (4x CS35L41 + Bolero DMIC + J716fAudio.driver), and SM8250 SLPI/SSC sensors (BMI220 accel/gyro, ALS, hardware-calibrated orientation HID -> CoreMotion/backboardd)."
 
 [[area]]
 id = "configuration"
@@ -88,6 +88,7 @@ findings = [
   "Promoted hardware-verified M5.0 full-featured desktop kernel_args (786 B < 1000 B: 25 GiB data-persist=2 + swap, Adreno 650 GPU + DPU 90 Hz, backlight, Wi-Fi 6, BT 5.2, ADSP full-duplex audio, lite=1) and timeout=1 into default board.toml [payload], and documented single-command official unixnu.local.toml + scripts/package.sh workflow.",
   "Added [kernel.prelink] native Apple USB device+host kext roots with scripts/j716f-emit-prelink.py !bundle.id exclusions (!AppleOnboardSerial, !AppleSMC), enabled usb=1 and aks-sls=3 in default board.toml [payload], added j716f-union-statfs-fsid.patch and j716f-union-root-checkdirs-refcount.patch to patches/xnu/series, and expanded .github/workflows/j716f-ci.yml to 23 C/C++ ASan/UBSan suites (adding Tests 21-23: J716fUsbSmmu, J716fButtonsCore, J716fPowerControl).",
   "Added patches/xnu/j716f-platform-sleep.patch (ArmCpu PR #7 arm64_platform_sleep_hook + IOPMrootDomain sleep-disabled lift for xnu-10063.141.1) to patches/xnu/series and expanded .github/workflows/j716f-ci.yml to 25 C/C++ ASan/UBSan suites (adding Test 24 J716fSleepCore and Test 25 J716fGpuDcvs).",
+  "Synced .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU 137740473de6 (AdrenoMetal bfb49d4e), enabled j716f-sensors=2 (landscape-safe 0<->180 + flat default; opt-in j716f-sensors=3 4-way) in board.toml [payload] kernel_args, and expanded .github/workflows/j716f-ci.yml to verify kits/j716f/sensors/* staging and run 27 C/C++ ASan/UBSan suites (adding Test 26 J716fQrtrCoreTest and Test 27 J716fFastRpcExt4Test).",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",
@@ -96,7 +97,7 @@ limits = [
   "Hardware bootimg assembly requires a user-supplied normalized stock DTB (DTB0 + DTBO1) and UNIXNU_UNIQUE_CHIP_ID outside Git.",
 ]
 next_action = [
-  "Refresh UniXNU devices.toml to the latest Format 2 revision, converge storage onto upstream ShengUfs, move runtime addon assembly into [payload.runtime], and bring up native QcomDwc3 USB and SLPI sensors.",
+  "Evaluate splitting socs/sm8250 into a standalone UniXNU-sm8250-common feed, moving runtime addon assembly into [payload.runtime], and promoting opt-in gpu-dcvs=1 / platform-sleep=1 after extended soak.",
 ]
 [[area.evidence]]
 kind = "source"
@@ -289,6 +290,7 @@ findings = [
   "Converged R41UfsTransport and R41Entry onto upstream ShengUfs semantics: 8-slot concurrent UTP queue (even UTRD entries 0,2,...,14 for 64-byte cache-line isolation, 1.02 MiB DMA arena with graceful 1-slot fallback via native-ufs-single-slot=1), SM8250 GIC SPI 265 (INTID 297, opt-out native-ufs-irq=0) UTRCE completion interrupts with spin-then-sleep (native-ufs-spin-us), standard data-persist=1/2 and log-reserve=<MiB> boot-args, 64 GiB kMaxL1 ceiling, and exported native_ufs_part_find/part_read/dme_get/slot_stats/stats_text C ABI while preserving r38 UEFI handoff, zero EL1 SMMU writes, CB2/CB3 + DPU slot 4 invariants, and the immutable WriteWindow guard (serialized apps_smmu_owner_validate under LockGuard to prevent multi-slot APPS_SMMU_BUSY races, and tracked slot_waiters_ with broadcast IOLockWakeup to eliminate multi-waiter lost-wakeup deadlocks).",
   "Added patches/xnu/j716f-staged-apps-union.patch (owner-staged-apps=1 read-only bindfs union of sealed OS /private/var/staged_system_apps onto /Applications before Data mounts over /private/var, bindfs_vget for LaunchServices file-ID resolution, and dynamic native_ls_store_drop container scan) and updated pack-j716f-gpu-addon.py to emit data-persist=2 and owner-staged-apps=1 while keeping ephemeral-storage=1 by default (opt-in --persistent-adt) so iPadOS 17 datamigrator does not stall without SEP.",
   "Hardware-verified 25 GiB persistent UFS Data (official macOS diskutil-verified data-21H461.dbr, 6,553,600 APFS blocks, first_lba=23877426) + 8-slot UFS + GIC SPI 265 IRQ + owner-staged-apps=1 across fresh init and clean reboot resume into SpringBoard desktop + WidgetRenderer/FitnessWidget on live TB-J716F: reboot resume verified DATA state=2 hdr=0 gpt=0/0 wb=1 first_lba=23877426 present=87324 err=0, UFS slots=8/8 waits=952 irq=1(236172/13330) rd=252515/1048975b wr=1761/8220b sync=116 max=16800us err=0/0 quar=0, APPS union=5/0 ls=13, BACKLIGHT lvl=1024, DPU_DIRECT flips=14 map_err=0, and full-duplex Audio HAL loads=1 alongside GPU, Wi-Fi, and BT.",
+  "Exported read-only j716f_ufs_read_lun0() in package/storage/r41/R41Entry.cpp for SLPI read-only ext4 persist/vendor sensor registry and calibration loading (zero UFS writes), and kept com.apple.locationd enabled under lite=1 when j716f-sensors>=2 so CoreMotion CLOrientationNotifier drives screen auto-rotation.",
 ]
 completion = [
   "XNU mounts APFS root volume via IOBlockStorageDevice and runs upstream ShengUfs-converged 8-slot + GIC SPI 265 IRQ storage with 25 GiB persistent UFS Data (data-persist=2) and full built-in apps union (owner-staged-apps=1).",
@@ -370,6 +372,7 @@ findings = [
   "Updated scripts/build-j716f-display-keystore.py to auto-discover package/firmware/{gpu-fw,wcn-fw,libJ716fAth11kWifi.a} without environment variables and emit clean J716fWifiStubs.c when libJ716fAth11kWifi.a is absent so bare ./unixnu build kernel links cleanly everywhere; promoted fb-gpu=1 and dpu-scanout=2 into default board.toml.",
   "Extended scripts/build-j716f-display-keystore.py to audit 21H461 AppleUSBXDCI/AppleUSBXHCI ABIs and compile package/usb/J716fQcomDwc3.cpp, J716fUsbProbe.cpp, and package/power/J716fPowerControl.c into libNativeLegacyDisplay.late.a, and wired j716f_native_usb_probe() and j716f_power_control_install() into package/display/J716fLegacyDisplayProbe.cpp.",
   "Extended scripts/build-j716f-display-keystore.py to compile package/power/J716fSleep.cpp (and track J716fSleepCore.h / J716fGpuDcvsCore.h) into libNativeLegacyDisplay.late.a and wired opt-in j716f_sleep_probe() into package/display/J716fLegacyDisplayProbe.cpp.",
+  "Extended scripts/build-j716f-display-keystore.py to compile package/sensors/ (J716fQrtrCore.c, J716fFastRpcCore.c, J716fExt4Ro.c, J716fSlpiProbe.cpp) into libNativeLegacyDisplay.late.a and wired weak-imported j716f_slpi_probe() into package/display/J716fLegacyDisplayProbe.cpp.",
 ]
 completion = [
   "Native XNU framebuffer/display driver (GopFramebuffer / IOMobileFramebufferLegacy) with Adreno 650 fb-gpu=1 scanout, zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2), RM692E6 DSI0 CoreBrightness backlight control, and AppleKeyStoreState (aks=1) render iPadOS WindowServer/SpringBoard cleanly on hardware.",
@@ -429,6 +432,7 @@ findings = [
   "Updated package/input/J716fTouchProbe.cpp to use adaptive polling (4 ms while active touch contacts are present, 7 ms when idle) and hardware-verified 62 continuous swipe gestures / 784 HID touch events with 0 I2C errors on TB-J716F.",
   "Hardware-verified single-Power long-press shutdown chord synthesis and short-press lock/wake on TB-J716F (package/input/J716fButtonsCore.h + J716fButtons.c + ASan/UBSan J716fButtonsCoreTest.c, opt-out j716f-power-hold=0): short Power taps (<450 ms) emit a clean 150 ms BTN_POWER pulse (raised from 60 ms after 60 ms was ignored by SpringBoard on desktop) for reliable lock/wake, physical Power+VolUp/VolDown chords (screenshots/volume) pass through immediately, and single-Power holds (>=450 ms) emit simultaneous BTN_POWER|BTN_VOLUME_UP held for at least 1700 ms so home-button-type=2 iPadOS 17 opens Slide to Power Off instead of invoking disabled Siri.",
   "Added j716f_buttons_swallow_power_wake() hook in package/input/J716fButtons.c so a Power-key press that wakes the device from opt-in platform-sleep=1 is suppressed cleanly without immediately re-locking iPadOS.",
+  "Extended package/input/NativeHidInput.cpp and package/input/J716fHidInputProbe.cpp with 3 Apple HID sensor devices (accelerometer 0xFF00:0x0003, gyroscope 0xFF00:0x0009, ambient light 0xFF00:0x0004 plus orientation vendor usage 0xFF00:0x0008 matching IOHIDEventDriver); hardware-verified on TB-J716F with all 3 sensor devices bound to IOHIDEventDriver (sink=(1,1,1) drv=(1,1,1)) feeding locationd and backboardd.",
 ]
 completion = [
   "Touchscreen and hardware keys deliver HID events to iPadOS userland.",
@@ -628,6 +632,7 @@ findings = [
   "Promoted j716f-audio=1 into default board.toml [payload] kernel_args and kept ADSP/CoreAudio objects linking cleanly under zero-env ./unixnu build kernel in scripts/build-j716f-display-keystore.py.",
   "Preserved full-duplex ADSP/CS35L41/Bolero DMIC/CoreAudio staging and telemetry across native USB and power-control additions in J716fLegacyDisplayProbe.cpp, J716fUsbDebugCdc.cpp, and scripts/build-j716f-display-keystore.py.",
   "Preserved full-duplex ADSP/CoreAudio staging, HAL overlay packing, and COM9 diagnostics across platform-sleep and shader-prewarming additions in J716fLegacyDisplayProbe.cpp, J716fUsbDebugCdc.cpp, build-j716f-display-keystore.py, and pack-j716f-wifi-overlay.py.",
+  "Forwarded non-LPASS IPCC interrupts to weak-imported j716f_slpi_on_ipcc() and exported shared Qualcomm IPC/PM helpers from package/audio/J716fAdspProbe.cpp for sibling SLPI sensor bring-up while preserving full-duplex ADSP/CS35L41/Bolero DMIC/CoreAudio operation across R41Entry.cpp, J716fLegacyDisplayProbe.cpp, J716fUsbDebugCdc.cpp, and build-j716f-display-keystore.py.",
 ]
 completion = [
   "ADSP boots reliably on hardware, 4x CS35L41 produce clean stereo output over PRI_MI2S_RX, built-in Bolero DMICs capture clean 48 kHz mono audio over TX_CODEC_DMA_TX_3, and CoreAudio AudioServerPlugIn serves full-duplex iPadOS 17 audio alongside BTAudioHALPlugin.",
@@ -816,6 +821,7 @@ findings = [
   "Added patches/xnu/j716f-vm-exit-diag.patch and interactive 'vm' / 'procs' commands in package/usb/J716fUsbDebugCdc.cpp to report outside-RAM adoption, compressor/swapfile counts, jetsam/exit totals, and per-process resident footprints live over COM9.",
   "Hardware-verified native Apple USB device mode (usb=1, AppleUSBXDCI + AppleUSBDeviceMux) and OTG Host 5V VBUS + Host<->Device hot-plug switching on TB-J716F (package/usb/J716fQcomDwc3.cpp, J716fUsbProbe.cpp, J716fBattery.cpp, J716fBatteryBoard.h): fixed PM8150B TYPE_C_SRC_STATUS offset (0x08 vs 0x0A) and RD_RA_VCONN bit (BIT(2)), added PM8150B GPIO 2 (PPID 0x2C1 qcom,boost_en) + SMB5 DCDC CMD_OTG 5V boost control, aligned AppleUSBXHCI nub creation/synchronous teardown with upstream QcomDwc3 (no bare nub PM tree registration; terminate usb-host0 while DWC3 IRQ stays routed), and verified PC Apple iPad enumeration, OTG 5V lamp power-on, and clean PC iPad re-enumeration after unplugging OTG (full OTG USB mass-storage/HID data device verification remains a follow-up).",
   "Added interactive 'sleep' / 'sleep.status' COM9 command in package/usb/J716fUsbDebugCdc.cpp reporting J716fSleep and ArmCpu PR #7 armcpu_sleep_stats counters.",
+  "Added interactive 'sensor', 'sensor.boot', and 'sensor.orient <0..6>' COM9 commands plus live HID sensor/orientation telemetry in package/usb/J716fUsbDebugCdc.cpp.",
 ]
 completion = [
   "Reliable kernel log capture through root mount and early userland bring-up.",
@@ -843,33 +849,56 @@ result = "Hardware-verified SMP-safe JXLG RAM ring, bare-metal DWC3 USB CDC-ACM 
 
 [[area]]
 id = "sensors"
-status = "planned"
+status = "device-verified"
 components = []
-paths = ["dts/j716f.dts"]
+paths = ["package/sensors/**"]
 inputs = [
-  "TB-J716F accelerometer/gyroscope/ambient light sensors (SLPI/SSC).",
+  "SM8250 SLPI/SSC subsystem (PIL 0x8F800000+22 MiB, PAS 12, SMEM host 8, IPCC client 5 SLPI, GLINK qrtr_0 + fastrpc-apps-dsp, UFS LUN 4 modem_a /image/slpi.mdt+.b00..b17, UFS LUN 0 read-only ext4 persist/vendor sensor registry & calibration), Bosch BMI220 IMU (accel + gyro), and ambient light sensor (ALS).",
 ]
 configuration = [
-  "Sensor subsystems are not enabled in the current bring-up configuration.",
+  "package/sensors/ (J716fSlpiBoard.h, J716fQrtrCore.c/.h, J716fFastRpcCore.c/.h, J716fExt4Ro.c/.h, J716fSlpiProbe.cpp) is compiled into libNativeLegacyDisplay.late.a and enabled by default in board.toml via j716f-sensors=2 (landscape-safe 0<->180 + flat rotation); pass j716f-sensors=3 for full 4-way orientation opt-in, j716f-sensors=1 for SLPI boot/telemetry without HID orientation injection, or j716f-sensors=0 to disable.",
+  "R41Entry.cpp keeps com.apple.locationd enabled under lite=1 when j716f-sensors>=2 so CoreMotion CLOrientationNotifier drives backboardd auto-rotation.",
 ]
 procedure = [
-  "Defer sensor bring-up until core iPadOS userland, display, and input work.",
+  "Run C11 ASan/UBSan host unit tests Test 26 (J716fQrtrCoreTest.c covering QRTR v1, QMI, SEE Protobuf, and 4-way + landscape-safe orientation hysteresis) and Test 27 (J716fFastRpcExt4Test.c covering FastRPC apps_std RPC and read-only ext4 persist/vendor parsing).",
+  "Verify live SLPI boot, SEE sensor streams, and HID orientation binding on TB-J716F over COM9 via 'sensor', 'hid', and 'sensor.orient <0..6>'.",
 ]
 findings = [
-  "Not yet investigated.",
-  "dts/j716f.dts enabled cpu1..cpu7 for 8-core SMP bring-up; SLPI/SSC sensor nodes remain deferred.",
-  "dts/j716f.dts added /arm-io/bluetooth and /arm-io/wlan ADT nodes; SLPI/SSC sensor nodes remain deferred.",
+  "Audited TB-J716F SLPI/SSC boot and Qualcomm SEE protocol stack: stock split firmware (/image/slpi.mdt + .b00..b17 on UFS LUN 4 modem_a) boots into PIL 0x8F800000 via TZ PAS 12, serves /mnt/vendor/persist/sensors and /vendor/etc/sensors read-only over FastRPC apps_std (J716fFastRpcCore.c + J716fExt4Ro.c over read-only j716f_ufs_read_lun0()), and exposes SEE sensor streams over GLINK QRTR v1 + QMI SNS_CLIENT_SVC 400 + Protobuf (J716fQrtrCore.c).",
+  "Hardware-verified end-to-end SLPI/SSC bring-up on live TB-J716F (boot_b s9 over COM9): SLPI booted cleanly in 127 ms (SLPI stg=12 err=0 boot=127ms), QRTR/QMI/SEE streamed live BMI220 accelerometer, gyroscope, ALS, and orientation samples with zero decode errors (SLPI_QRTR bad=0), and all 3 Apple HID sensor devices bound to IOHIDEventDriver (SLPI_HID sink=(1,1,1) drv=(1,1,1)) feeding locationd and backboardd.",
+  "Hardware-calibrated TB-J716F BMI220 physical axes on live tablet (flat face-up +Z=out; upright normal landscape camera-top/pogo-bottom +X=up, +Y=left, -Y=right), mapping calibrated orientation states (+X=1, -X=2, -Y=3, +Y=4, +Z=5, -Z=6) and rotating accel (+ay, -ax, -az) / gyro (-gy, +gx, +gz) +90 deg about Z into Apple CoreMotion frame.",
+  "Reverse-engineered iPadOS 17.7.11 (21H461) QuartzCore (CABackingStore / CAMetalLayer): on 90/270-deg portrait rotations QuartzCore unconditionally swaps IOSurface dimensions and sets [MTLTextureDescriptor setRotation:3/1], which upstream NativeAdrenoMetal (NativeMetalTexture.rs) currently refuses; defaulted board.toml to landscape-safe j716f-sensors=2 (0<->180 + flat rotation, holding landscape on +/-Y) while retaining full 4-way opt-in via j716f-sensors=3 or live COM9 'sensor.orient 3/4'.",
 ]
 completion = [
-  "Orientation and ambient light sensors report readings to iPadOS.",
+  "SLPI boots reliably, BMI220 accelerometer/gyroscope and ALS stream live readings, and hardware-calibrated orientation HID events drive iPadOS CoreMotion/backboardd cleanly.",
 ]
 limits = [
-  "No sensor driver is implemented.",
+  "Default j716f-sensors=2 restricts auto-rotation to landscape-safe 0<->180 + flat because upstream NativeAdrenoMetal does not yet implement MTLTextureDescriptor.rotation needed by iPadOS 17 QuartzCore for 90/270-deg portrait compositing (full 4-way remains opt-in via j716f-sensors=3).",
 ]
 next_action = [
-  "Investigate sensor integration after Stage 7.",
+  "Promote full 4-way auto-rotation to default once upstream NativeAdrenoMetal implements MTLTextureDescriptor.rotation (90/270-deg render target coordinate transform).",
 ]
 [[area.evidence]]
 kind = "source"
-reference = "dts/j716f.dts"
-result = "Board device tree scoped to Stage 5/6 bring-up peripherals"
+reference = "package/sensors/J716fSlpiProbe.cpp"
+result = "SM8250 SLPI PIL PAS 12 boot, FastRPC apps_std read-only ext4 responder, QRTR/QMI/SEE sensor client, and CoreMotion HID bridge"
+[[area.evidence]]
+kind = "source"
+reference = "package/sensors/J716fQrtrCore.c"
+result = "Pure-C QRTR v1, QMI, SEE Protobuf codec, and hardware-calibrated orientation hysteresis filter (landscape-safe + 4-way modes)"
+[[area.evidence]]
+kind = "source"
+reference = "package/sensors/J716fFastRpcCore.c"
+result = "Pure-C SLPI FastRPC apps_std RPC server backed by read-only ext4 persist/vendor reader (J716fExt4Ro.c)"
+[[area.evidence]]
+kind = "host"
+reference = "package/sensors/tests/J716fQrtrCoreTest.c"
+revision = "6682a70a8ea50e2cec8d2014bb266bc0780303ca"
+command = "clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/sensors package/sensors/J716fQrtrCore.c package/sensors/tests/J716fQrtrCoreTest.c -lm && ./test_qrtr_core && clang ... J716fFastRpcExt4Test.c && ./test_fastrpc_ext4"
+result = "Both C11 ASan/UBSan sensor test suites (Tests 26-27) passed cleanly with zero warnings"
+[[area.evidence]]
+kind = "device"
+reference = "package/sensors/J716fSlpiProbe.cpp"
+revision = "6682a70a8ea50e2cec8d2014bb266bc0780303ca"
+command = "boot_b with j716f-sensors=2; COM9 commands sensor, hid, and sensor.orient"
+result = "Hardware-verified SLPI boot in 127 ms (stg=12 err=0), live BMI220 accel/gyro + ALS + calibrated orient streams (QRTR bad=0), and 3/3 HID sensor devices bound to IOHIDEventDriver (sink=(1,1,1) drv=(1,1,1))"
