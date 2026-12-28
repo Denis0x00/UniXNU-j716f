@@ -291,7 +291,6 @@ patch_series = [
   "soc:patches/xnu-12377/series",
   "os:patches/xnu/series",
   "device:patches/xnu-12377/ipados27-series",
-  "device:patches/xnu-12377/j716f-swpac-probe.patch",
 ]
 archives = [
   "build-corecrypto-14.py",
@@ -324,7 +323,6 @@ patch_series = [
   "soc:patches/xnu-12377/series",
   "os:patches/xnu/series",
   "device:patches/xnu-12377/macos27-series",
-  "device:patches/xnu-12377/j716f-swpac-probe.patch",
 ]
 archives = [
   "build-corecrypto-14.py",

@@ -21,3 +21,4 @@
 19-pipa-bt-h4-pacfix-swpac.patch
 21-root-volume-display-name.patch
 23-compressor-free-reserve-4k.patch
+j716f-swpac-probe.patch
