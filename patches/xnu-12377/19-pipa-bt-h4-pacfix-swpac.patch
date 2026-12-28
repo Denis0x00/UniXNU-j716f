@@ -1,0 +1,25 @@
+pipa: make UniXNU's bluetoothd H4 PAC guard (macos-bt-h4-prestop-pac-guard.patch, 2026-12-18) build on the software-PAC kernel:
+HAS_SET_SAVED_STATE_PC is not defined here (saved PC is unsigned), and proc_pid is declared only later in this file.
+
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -853,6 +853,7 @@
+ volatile uint64_t bt_h4_pacfix_count = 0;
+ 
+ #if __has_feature(ptrauth_calls)
++extern int proc_pid(struct proc *);   /* pipa: declared before use; sys/proc.h is not included here */
+ static bool
+ bt_is_bluetoothd(const char *name)
+ {
+@@ -909,7 +910,11 @@
+ 	}
+ 
+ 	uint64_t count = os_atomic_inc(&bt_h4_pacfix_count, relaxed);
++#if HAS_SET_SAVED_STATE_PC
+ 	set_saved_state_pc(state, lr);
++#else
++	saved_state64(state)->pc = lr;   /* pipa: software PAC keeps the saved PC unsigned */
++#endif
+ 	printf("[bt-h4-pacfix] guarded bluetoothd[%d] H4 NULL pre-stop PAC fault at pc=0x%llx -> ret lr=0x%llx (count=%llu)\n",
+ 	    proc_pid(p), (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)count);
+ 	return true;

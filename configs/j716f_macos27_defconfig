@@ -1,0 +1,35 @@
+# TB-J716F / SM8250-AC / arm64e / macOS 27.3 (26C5035r) / xnu-12377.121.6
+#
+# Full 27 port — kernel foundation with Software PAC (Tier 2 + Tier 3).
+# Same kernel layer as iPadOS 27 plus the macOS-only SW-PAC fixes from
+# patches/xnu-12377/macos27-series (4K/512 GiB user VA, GPU bundle open CS,
+# decmpfs verify, bluetoothd H4 PAC guard, lockdown state visibility).
+# 27 arm64e uses 4 KiB pages and CONFIG_XNU_SW_PAC=y on the non-PAC SM8250-AC.
+# Board storage/display/GPU archives are ported in the following stages.
+
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_NATIVE_AES=n
+CONFIG_XNU_TRUST_CACHE_RUNTIME=y
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+CONFIG_XNU_NATIVE_PAN=y
+CONFIG_XNU_SHENG_PMGR=n
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_SW_PAC=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+
+# 4 KiB pages: CONFIG_XNU_ARM64_16K_PAGES stays unset (official arm64e profile).
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
+CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_SOURCE_STORAGE=n
+CONFIG_XNU_NATIVE_RAM_BLOCK=n
+CONFIG_XNU_VERIFIED_ROOT_PROBE=n
+
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-swpac/libJ716fSwPac.a"

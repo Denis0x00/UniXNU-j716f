@@ -193,29 +193,36 @@ jobs:
           TREE7="out/j716f/ipados-17.7.11-21H461/j716f_stage7/tree"
           test -f "$TREE7/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
 
-          # Independent iPadOS 27.0.1 arm64e 16 KiB build-only target
-          ./unixnu defconfig j716f_ipados27_buildonly_defconfig -D "$DEVICE" --os 27
-          ./unixnu status --json --os 27 > "$RUNNER_TEMP/status-ipados27.json"
-          python3 - "$RUNNER_TEMP/status-ipados27.json" <<'PY'
+          # Full 27 kernel targets: iPadOS 27.0.1 and macOS 27.3 (arm64e, 4 KiB, SW-PAC)
+          for target in \
+            "ipados-27:ipados-27.0.1-24A446:j716f_ipados27_defconfig:ipados27-series" \
+            "macos-27:macos-27.3-26C5035r:j716f_macos27_defconfig:macos27-series"; do
+            IFS=: read -r os_flag profile defconfig series <<< "$target"
+            ./unixnu defconfig "$defconfig" -D "$DEVICE" --os "$os_flag"
+            ./unixnu status --json --os "$os_flag" > "$RUNNER_TEMP/status-$os_flag.json"
+            python3 - "$RUNNER_TEMP/status-$os_flag.json" "$profile" "$defconfig" "$series" <<'PY'
           import json
           import sys
           from pathlib import Path
 
           status = json.loads(Path(sys.argv[1]).read_text())
+          profile, defconfig, series = sys.argv[2], sys.argv[3], sys.argv[4]
           assert Path(status["profiles"]["arch"]).name == "arm64e"
-          assert Path(status["profiles"]["os"]).name == "ipados-27.0.1-24A446"
-          assert status["configuration"] == "j716f_ipados27_buildonly_defconfig"
+          assert Path(status["profiles"]["os"]).name == profile
+          assert status["configuration"] == defconfig
           modules = {(module["kind"], module["name"]): module for module in status["modules"]}
           assert modules[("refer", "xnu")]["pin"] == "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
           assert modules[("refer", "libpthread")]["pin"] == "1f4f5265b319111142f1bf3a27d4484ef5a98314"
           board = status["board"]
           assert board["os"]["xnu_version"] == "12377.121.6"
-          assert board["components"]["include"] == ["ArmDTPlatform", "ArmCpu"]
+          assert board["components"]["include"] == ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
           kernel = board["kernel"]
           assert kernel["patch_series"] == [
               "arch:patches/xnu/series",
-              "device:patches/xnu/ipados27-buildonly-series",
+              "soc:patches/xnu-12377/series",
               "os:patches/xnu/series",
+              f"device:patches/xnu-12377/{series}",
+              "device:patches/xnu-12377/j716f-swpac-probe.patch",
           ]
           assert kernel["archives"] == [
               "build-corecrypto-14.py",
@@ -223,6 +230,7 @@ jobs:
               "component:ArmDTPlatform",
               "component:ArmCpu",
               "build-libpthread-kernel.py",
+              "build-j716f-swpac.py",
           ]
           assert "embedded_components" not in kernel
           prelink = kernel["prelink"]
@@ -230,30 +238,51 @@ jobs:
               "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/"
               "mach.development.bcm2837.unstripped.noctf"
           )
-          assert "tool" not in prelink and "roots" not in prelink
+          assert prelink.get("tool") == "kits/XnuPrelink/emit_prelink.py"
+          assert prelink.get("roots"), "27 profile prelink roots missing"
           config = Path(status["config_path"]).read_text().splitlines()
           for line in (
               "CONFIG_XNU_BUILD_ARCHIVES=y",
-              "CONFIG_XNU_ARM64_16K_PAGES=y",
-              "CONFIG_XNU_NATIVE_CS_HASH_CACHE=n",
+              "CONFIG_XNU_SW_PAC=y",
+              "CONFIG_XNU_SOURCE_CORECRYPTO14=y",
+              "CONFIG_XNU_SOURCE_PTHREAD=y",
               'CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
               "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
+              "CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n",
           ):
               assert line in config, f"missing {line}"
+          assert "CONFIG_XNU_ARM64_16K_PAGES=y" not in config
           patch_names = [Path(path).name for path in status["patch_order"]]
-          assert "sheng-platform-power.patch" in patch_names
-          assert "arm64-bcm2837-16k-option.patch" in patch_names
-          assert "darwin26-syscalls.patch" in patch_names
+          for required in (
+              "01-sw-pac-config-and-keys.patch",
+              "02-sw-pac-canonical-pointers.patch",
+              "03-sw-pac-sleh-synchronous.patch",
+              "15-pipa-platform-sleep.patch",
+              "18-pipa-psci-idle.patch",
+              "j716f-swpac-probe.patch",
+              "sheng-platform-power.patch",
+              "native-smp-secondary.patch",
+          ):
+              assert required in patch_names, f"missing {required}"
           assert "j716f-platform-sleep.patch" not in patch_names
           assert "j716f-staged-apps-union.patch" not in patch_names
-          assert all("/socs/sm8250/patches/xnu/" not in path.replace("\\", "/")
-                     for path in status["patch_order"])
+          mac_only = {
+              "04-macos-4k-512g-user-va.patch",
+              "05-macos-lockdown-mode-state-public.patch",
+              "07-trace-gpubundles-open-cs.patch",
+              "08-decmpfs-swpac-verify-clean.patch",
+              "19-pipa-bt-h4-pacfix-swpac.patch",
+          }
+          if series == "ipados27-series":
+              assert not (mac_only & set(patch_names))
+          else:
+              assert mac_only <= set(patch_names)
           print(
-              f"Verified iPadOS 27 16K build-only target: {len(patch_names)} "
-              "patches (upstream arch/OS plus the inert sheng-platform-power anchor), "
-              "no J716F 17 patches"
+              f"Verified {profile} 27 kernel target: {len(patch_names)} patches "
+              "(arch + SM8250 12377 SoC + OS 27 + J716F SW-PAC series + probe)"
           )
           PY
+          done
 
       - name: Verify board.toml bootimg v0 / payload cmdline and package.sh --check on unmodified UniXNU
         run: |

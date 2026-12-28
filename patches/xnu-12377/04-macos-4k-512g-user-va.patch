@@ -1,0 +1,21 @@
+Widen 4K macOS TTBR0 user VA space from 38-bit (256 GiB, T0SZ=26) to 39-bit (512 GiB, T0SZ=25)
+so macOS 27.3 xzone malloc fixed range groups (455..512 GiB, e.g. 0x7592000000) fit inside pmap->max.
+
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -95,6 +95,15 @@
+ #undef __ARM64_PMAP_SUBPAGE_L1__
+ #undef __ARM64_PMAP_KERN_SUBPAGE_L1__
+ #endif /* __ARM_42BIT_PA_SPACE__ */
+ #endif /* !CONFIG_SPTM */
++
++#if XNU_TARGET_OS_OSX && !defined(__ARM_16K_PG__)
++/*
++ * macOS userspace xzone malloc maps fixed range groups at 455..512 GiB (e.g. 0x7592000000).
++ * With 4K pages and 3-level tables, disabling __ARM64_PMAP_SUBPAGE_L1__ widens TTBR0 from
++ * 38-bit (256 GiB, T0SZ=26) to the full 39-bit L1 page (512 GiB, T0SZ=25).
++ */
++#undef __ARM64_PMAP_SUBPAGE_L1__
++#endif /* XNU_TARGET_OS_OSX && !defined(__ARM_16K_PG__) */
+ 
+ /* For arm platforms, create one pset per cluster */

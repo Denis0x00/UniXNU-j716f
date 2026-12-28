@@ -1,0 +1,184 @@
+Guard ARMv8.3 PAC key MSRs and SCTLR_EL1 PAC toggles under HAS_SW_PAC.
+
+On ARMv8.2-A CPUs (SM8250 Cortex-A77/A55), APIAKey*..APGAKey* MSRs raise an
+immediate UNDEF synchronous exception and SCTLR_EL1.EnIA/EnIB/EnDA/EnDB are
+RES0. When XNU_SW_PAC=1 (CONFIG_XNU_SW_PAC=y):
+  - BCM2837.h defines HAS_SW_PAC=1 and suppresses HAS_NATIVE_PAC while keeping
+    HAS_APPLE_PAC=1 for arm64e ABI compatibility.
+  - pac_asm.h & start.s still derive the per-boot 5x128-bit splitmix64 key set
+    into `native_pac_keys` (consumed by PipaSwPac's optional `sw-pac=qarma`),
+    but skip all 10 `msr AP*Key*_EL1` writes.
+  - locore.s skips EL0/EL1 `SCTLR_PAC_KEYS_ENABLED` toggles.
+  - machine_routines_apple.c (`ml_default_jop_pid`) returns 0 so dyld / shared
+    region pagers default to canonical unsigned pointers.
+  - machine_routines_asm.s keeps `ml_enable/disable_user_jop_key` as fast no-ops.
+
+diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -23,12 +23,19 @@
+ #define __ARM_PAN_AVAILABLE__      1
+ #endif
+ 
++#if defined(XNU_SW_PAC) && XNU_SW_PAC
++#define HAS_SW_PAC                 1
++#endif
++
+ /*
+  * arm64e on a non-Apple ARMv8.3 CPU: pointer authentication uses the
+- * architectural key registers (see HAS_NATIVE_PAC in arm64/pac_asm.h).
++ * architectural key registers (see HAS_NATIVE_PAC in arm64/pac_asm.h),
++ * unless HAS_SW_PAC is selected for ARMv8.2-A software PAC emulation.
+  */
+ #if defined(__arm64e__)
+ #define HAS_APPLE_PAC             1
++#if !defined(HAS_SW_PAC) || !HAS_SW_PAC
+ #define HAS_NATIVE_PAC            1
++#endif
+ #endif
+ 
+diff --git a/osfmk/arm64/pac_asm.h b/osfmk/arm64/pac_asm.h
+--- a/osfmk/arm64/pac_asm.h
++++ b/osfmk/arm64/pac_asm.h
+@@ -43,10 +43,10 @@
+ 
+ #if defined(HAS_APPLE_PAC)
+ 
+-#if HAS_NATIVE_PAC
++#if HAS_NATIVE_PAC || HAS_SW_PAC
+ /* IA, IB, DA, DB and GA keys, two words each */
+ #define NATIVE_PAC_KEY_WORDS	10
+-#endif /* HAS_NATIVE_PAC */
++#endif /* HAS_NATIVE_PAC || HAS_SW_PAC */
+ 
+ /* BEGIN IGNORE CODESTYLE */
+ 
+@@ -150,7 +150,7 @@
+  *   tmp2 - scratch register
+  */
+ .macro PAC_INIT_KEY_STATE	tmp, tmp2
+-#if HAS_NATIVE_PAC
++#if HAS_NATIVE_PAC || HAS_SW_PAC
+ 	/*
+ 	 * ARMv8.3 keys are shared by EL0 and EL1. The kernel and every process
+ 	 * use one key set per boot. The first CPU through here derives it from
+@@ -183,6 +183,7 @@
+ 	str		x2, [\tmp, #(NATIVE_PAC_KEY_WORDS * 8)]
+ 	dsb		sy
+ 2:
++#if HAS_NATIVE_PAC && !HAS_SW_PAC
+ 	ldp		x2, x3, [\tmp, #0]
+ 	msr		APIAKeyLo_EL1, x2
+ 	msr		APIAKeyHi_EL1, x3
+@@ -199,7 +200,8 @@
+ 	msr		APGAKeyLo_EL1, x2
+ 	msr		APGAKeyHi_EL1, x3
+ 	isb		sy
+-#endif /* HAS_NATIVE_PAC */
++#endif /* HAS_NATIVE_PAC && !HAS_SW_PAC */
++#endif /* HAS_NATIVE_PAC || HAS_SW_PAC */
+ #if HAS_PARAVIRTUALIZED_PAC
+ #if HIBERNATION
+ 	#error PAC_INIT_KEY_STATE is not implemented for HAS_PARAVIRTUALIZED_PAC && HIBERNATION
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -893,11 +893,11 @@ arm_init_tramp:
+ 
+ /* vim: set ts=4: */
+ 
+-#if HAS_NATIVE_PAC
++#if HAS_NATIVE_PAC || HAS_SW_PAC
+ 	/* Key set of PAC_INIT_KEY_STATE and its ready word; written with the MMU off. */
+ 	.section __DATA, __data
+ 	.align 4
+ 	.globl EXT(native_pac_keys)
+ LEXT(native_pac_keys)
+ 	.space	(NATIVE_PAC_KEY_WORDS + 1) * 8, 0
+-#endif /* HAS_NATIVE_PAC */
++#endif /* HAS_NATIVE_PAC || HAS_SW_PAC */
+diff --git a/osfmk/arm/machine_routines_apple.c b/osfmk/arm/machine_routines_apple.c
+--- a/osfmk/arm/machine_routines_apple.c
++++ b/osfmk/arm/machine_routines_apple.c
+@@ -249,6 +249,13 @@ ml_default_jop_pid(void)
+ #if HAS_PARAVIRTUALIZED_PAC
+ 	vmapple_pac_get_default_keys();
+ 	return vmapple_default_jop_pid;
++#elif HAS_SW_PAC
++	/*
++	 * Software PAC defaults to canonical unsigned pointers (sw-pac=canonical)
++	 * so shared-region and dyld pagers avoid per-pointer hardware signing traps.
++	 * Optional sw-pac=qarma signs via pipa_swpac_sign_user_ptr().
++	 */
++	return 0;
+ #elif HAS_NATIVE_PAC
+ 	/*
+ 	 * Every process signs with the one architectural key set, so this value
+diff --git a/osfmk/arm64/machine_routines_asm.s b/osfmk/arm64/machine_routines_asm.s
+--- a/osfmk/arm64/machine_routines_asm.s
++++ b/osfmk/arm64/machine_routines_asm.s
+@@ -107,11 +107,11 @@ Lcre_start_\@:
+ 	.globl EXT(ml_enable_user_jop_key)
+ LEXT(ml_enable_user_jop_key)
+ 	ARM64_PROLOG
+-#if HAS_NATIVE_PAC
++#if HAS_NATIVE_PAC || HAS_SW_PAC
+ 	/* The kernel and every process share one key set; nothing to switch. */
+ 	mov		x0, #0
+ 	ret
+-#endif /* HAS_NATIVE_PAC */
++#endif /* HAS_NATIVE_PAC || HAS_SW_PAC */
+ #if HAS_PARAVIRTUALIZED_PAC
+ 	mov 	x2, x0
+ 	MOV64	x0, VMAPPLE_PAC_SET_EL0_DIVERSIFIER_AT_EL1
+@@ -129,9 +129,9 @@ LEXT(ml_enable_user_jop_key)
+ 	.globl EXT(ml_disable_user_jop_key)
+ LEXT(ml_disable_user_jop_key)
+ 	ARM64_PROLOG
+-#if HAS_NATIVE_PAC
++#if HAS_NATIVE_PAC || HAS_SW_PAC
+ 	ret
+-#endif /* HAS_NATIVE_PAC */
++#endif /* HAS_NATIVE_PAC || HAS_SW_PAC */
+ #if HAS_PARAVIRTUALIZED_PAC
+ 	mov 	x2, x1
+ 	MOV64	x0, VMAPPLE_PAC_SET_EL0_DIVERSIFIER_AT_EL1
+diff --git a/osfmk/arm64/locore.s b/osfmk/arm64/locore.s
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -907,7 +907,7 @@ el1_sp1_serror_vector_long:
+ 
+ .macro EL0_64_VECTOR guest_label
+ 	stp		x0, x1, [sp, #-16]!					// Save x0 and x1 to the exception stack
+-#if HAS_NATIVE_PAC
++#if HAS_NATIVE_PAC && !HAS_SW_PAC
+ 	/*
+ 	 * An arm64 (non-arm64e) thread runs with the PAC keys off at EL0, and
+ 	 * SCTLR_EL1 controls EL1 as well. Turn them back on before the first
+@@ -920,7 +920,7 @@ el1_sp1_serror_vector_long:
+ 	msr		SCTLR_EL1, x0
+ 	isb		sy
+ Lel0_jop_keys_on_\@:
+-#endif /* HAS_NATIVE_PAC */
++#endif /* HAS_NATIVE_PAC && !HAS_SW_PAC */
+ #if __ARM_KERNEL_PROTECT__
+ 	mov		x18, #0 						// Zero x18 to avoid leaking data to user SS
+ #endif
+@@ -2069,7 +2069,7 @@ Lno_gcr_mask_el0_reset:
+ #endif  /* defined(ERET_IS_NOT_CONTEXT_SYNCHRONIZING) && !__ARM_KERNEL_PROTECT__ */
+ 	strb	wzr, [x1, CPU_SYNC_ON_CSWITCH]
+ 
+-#if HAS_NATIVE_PAC
++#if HAS_NATIVE_PAC && !HAS_SW_PAC
+ 	/*
+ 	 * An arm64 (non-arm64e) thread returns to EL0 with all PAC keys off: it
+ 	 * signs nothing, and arm64e libraries authenticate its return addresses
+@@ -2089,7 +2089,7 @@ Lno_gcr_mask_el0_reset:
+ 	orr		x5, x5, #(1 << BIT_ISB_PENDING)
+ #endif /* ERET_NEEDS_ISB */
+ Lskip_user_jop_keys_off:
+-#endif /* HAS_NATIVE_PAC */
++#endif /* HAS_NATIVE_PAC && !HAS_SW_PAC */
+ 
+ #if ERET_NEEDS_ISB
+ 	// Apply any pending isb from earlier.

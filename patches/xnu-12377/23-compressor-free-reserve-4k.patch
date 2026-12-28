@@ -1,0 +1,17 @@
+vm: the compressor's free page reserve at the size it has with 16 KiB pages.
+
+UniXNU scales the macOS free page limits four times on 4 KiB pages (xnuconfig-macos-idle-compressor.patch) but leaves this one at
+128 pages, 512 KiB in place of 2 MiB. From the SM8750 macOS port (onepluspad-2pro-macos,
+vm-scale-compressor-free-reserved-limit-4k-parity.patch, snwct).
+
+--- a/osfmk/vm/vm_compressor_xnu.h
++++ b/osfmk/vm/vm_compressor_xnu.h
+@@ -442,6 +442,8 @@
+ 
+ #if !XNU_TARGET_OS_OSX
+ #define COMPRESSOR_FREE_RESERVED_LIMIT          28
++#elif defined(__arm64__)
++#define COMPRESSOR_FREE_RESERVED_LIMIT          ((PAGE_SHIFT == 12) ? 512 : 128)
+ #else /* !XNU_TARGET_OS_OSX */
+ #define COMPRESSOR_FREE_RESERVED_LIMIT          128
+ #endif /* !XNU_TARGET_OS_OSX */

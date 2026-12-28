@@ -189,36 +189,61 @@ cd UniXNU
 ./unixnu build kernel
 ```
 
-### iPadOS 27 16K build-only target
+### Full 27 port: iPadOS 27.0.1 + macOS 27.3 (SW-PAC)
 
-On a macOS host with an Xcode 26 toolchain, the J716F repository also carries an
-independent `arm64e` 16 KiB compile/link target for iPadOS 27.0.1 (`24A446`,
-`xnu-12377.121.6`). It needs no IPSW, kernelcache, rootfs, payload, or UEFI
-firmware:
+The default profile stays the hardware-verified iPadOS 17.7.11 bring-up. Two
+27 profiles are selected with `[os_overrides]`:
+
+| Target | `--os` | Profile | Defconfig | Pages | Arch |
+| --- | --- | --- | --- | --- | --- |
+| iPadOS 27.0.1 (24A446) | `ipados-27` | `ipados-27.0.1-24A446` | `j716f_ipados27_defconfig` | 4 KiB | `arm64e` + SW-PAC |
+| macOS 27.3 (26C5035r) | `macos-27` | `macos-27.3-26C5035r` | `j716f_macos27_defconfig` | 4 KiB | `arm64e` + SW-PAC |
+
+SM8250-AC (Cortex-A77/A55, ARMv8.2-A) has no hardware `FEAT_PAuth`. Both 27
+targets therefore enable `CONFIG_XNU_SW_PAC=y` (`HAS_SW_PAC`) and apply the
+three-tier Software PAC layer ported from `UniXNU-pipa-macos27` (same
+SM8250-AC SoC):
+
+- Tier 1 (host): `scripts/rewrite-arm64e-pac.py` + rootfs rewriter (rootfs stage).
+- Tier 2 (kernel): `package/swpac/PipaSwPacPatcher.cpp` trap-once in-place
+  rewriter, `sw-pac-rewrite=1`, built by `scripts/build-j716f-swpac.py`.
+- Tier 3 (kernel): `package/swpac/PipaSwPac.cpp` EL0+EL1 synchronous-trap
+  emulator, `sw-pac=canonical|qarma|off`, plus the XNU 12377 SW-PAC patch
+  series in `patches/xnu-12377/`.
+
+The XNU series is layered in the official order: `arch:patches/xnu/series`,
+`soc:patches/xnu-12377/series` (SM8250 `sheng-platform-power` +
+`native-smp-secondary`), `os:patches/xnu/series`, then
+`device:patches/xnu-12377/{ipados27,macos27}-series` and the J716F
+`j716f-swpac-probe.patch` (calls `j716f_swpac_probe()` after
+`IOKitBSDInit()`). The iPadOS series omits the macOS-only SW-PAC patches
+(04/05/07/08/19, which depend on macOS 27 OS patches); the macOS series includes
+all of them. pipa-specific scheduler/profiler patches (13/14/22) are not
+selected.
+
+Current stage (kernel foundation):
 
 ```bash
-./unixnu defconfig j716f_ipados27_buildonly_defconfig -D ../UniXNU-j716f --os 27
-./unixnu status --json --os 27
-./unixnu build kernel --os 27 --skip-prelink
+./unixnu defconfig j716f_ipados27_defconfig -D ../UniXNU-j716f --os ipados-27
+./unixnu build kernel -D ../UniXNU-j716f --os ipados-27 --skip-prelink
+
+./unixnu defconfig j716f_macos27_defconfig -D ../UniXNU-j716f --os macos-27
+./unixnu build kernel -D ../UniXNU-j716f --os macos-27 --skip-prelink
 ```
 
-This target selects only the upstream `arm64e` platform archives
-(`ArmDTPlatform`, `ArmCpu`, corecrypto, and libpthread), uses the upstream
-`arch:patches/xnu/series` plus `os:patches/xnu/series`, with the device-local
-`patches/xnu/ipados27-buildonly-series` prelude applying upstream
-`sheng-platform-power.patch` as the `XNU_SHENG_PMGR` anchor that the upstream
-`zzz-boot-progress.patch` expects (`CONFIG_XNU_SHENG_PMGR` is unset, so the block
-compiles out). It deliberately excludes all J716F iPadOS 17 archives, embedded
-components, and prelink inputs. The output
-is a native `MH_EXECUTE` at
-`out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/kernel/kernel.macho`.
-The workflow `.github/workflows/j716f-ipados27-buildonly.yml` runs the same
-build on a macOS runner (manual `workflow_dispatch`, plus a `push` trigger on
-`main` limited to the workflow, the 27 defconfig, and the build-only anchor
-series).
+The workflow `.github/workflows/j716f-27-kernel.yml` runs both targets on
+`macos-26` (manual `workflow_dispatch` with `both`/`ipados-27`/`macos-27`, plus
+path-limited `push` triggers). The profile `[kernel.prelink]` spec
+(`kits/XnuPrelink/emit_prelink.py`, roots, fileset reference) is inherited by the
+27 targets; `j716f-emit-prelink.py` is now scoped to the iPadOS 17 override only.
 
-This is a build-only milestone, not a bootable port: SM8250-AC has no hardware
-`FEAT_PAuth`, and the Software PAC layer is not implemented in this target yet.
+This kernel foundation is not yet a bootable 27 port: the next stages port the
+J716F iPadOS 17 storage and display/keystore archives to the 24A446/26C5035r
+ABI, enable the owner/storage chain, run the full prelink, and build the Tier 1
+rootfs/Data seed/payload/boot image. The 17 board XNU patches that duplicate
+upstream 27 features (`j716f-window-outside-memory-adoption`,
+`j716f-platform-sleep`, `j716f-verbose-text-console` for macOS) are intentionally
+not applied to 27.
 
 To assemble a full-featured `payload.img` and `boot.img` directly with official
 unmodified `./unixnu` (no wrapper script or extra environment variables needed),

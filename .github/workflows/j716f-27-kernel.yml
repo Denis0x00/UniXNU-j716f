@@ -1,28 +1,88 @@
-name: J716F iPadOS 27 16K build-only
+name: J716F 27 kernel (iPadOS 27 + macOS 27, SW-PAC)
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: "27 kernel target"
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - ipados-27
+          - macos-27
   push:
     branches: [main]
     paths:
-      - .github/workflows/j716f-ipados27-buildonly.yml
-      - configs/j716f_ipados27_buildonly_defconfig
-      - patches/xnu/ipados27-buildonly-series
+      - .github/workflows/j716f-27-kernel.yml
+      - board.toml
+      - configs/j716f_ipados27_defconfig
+      - configs/j716f_macos27_defconfig
+      - patches/xnu-12377/**
+      - socs/sm8250/patches/xnu-12377/**
+      - package/swpac/**
+      - scripts/build-j716f-swpac.py
 
 permissions:
   contents: read
 
 jobs:
-  build-kernel:
-    name: Build arm64e 16 KiB xnu-12377 native kernel
+  plan:
+    name: Resolve 27 build matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Resolve selected targets
+        id: matrix
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          targets = {
+              "ipados-27": {
+                  "id": "ipados27",
+                  "os_flag": "ipados-27",
+                  "profile": "ipados-27.0.1-24A446",
+                  "defconfig": "j716f_ipados27_defconfig",
+              },
+              "macos-27": {
+                  "id": "macos27",
+                  "os_flag": "macos-27",
+                  "profile": "macos-27.3-26C5035r",
+                  "defconfig": "j716f_macos27_defconfig",
+              },
+          }
+          wanted = os.environ.get("TARGET", "both") or "both"
+          chosen = list(targets.values()) if wanted == "both" else [targets[wanted]]
+          payload = json.dumps({"include": chosen}, separators=(",", ":"))
+          print("matrix:", payload)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("matrix=" + payload + "\n")
+          PY
+
+  build:
+    name: Build ${{ matrix.id }} xnu-12377 SW-PAC kernel
+    needs: plan
     runs-on: macos-26
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       HOMEBREW_NO_ENV_HINTS: 1
       GITHUB_TOKEN: ${{ github.token }}
       UNIXNU_DEVICE: ${{ github.workspace }}/device
+      TARGET_ID: ${{ matrix.id }}
+      OS_FLAG: ${{ matrix.os_flag }}
+      OS_PROFILE: ${{ matrix.profile }}
+      DEFCONFIG: ${{ matrix.defconfig }}
 
     steps:
       - name: Checkout J716F device repository
@@ -71,32 +131,37 @@ jobs:
             command -v "$tool" || { echo "missing $tool" >&2; exit 1; }
           done
 
-      - name: Resolve and verify 16 KiB build-only target
+      - name: Resolve and verify 27 target
         working-directory: unixnu
         run: |
           set -euo pipefail
-          ./unixnu defconfig j716f_ipados27_buildonly_defconfig -D "$UNIXNU_DEVICE" --os 27
-          ./unixnu status --json --os 27 > "$RUNNER_TEMP/status.json"
+          ./unixnu defconfig "$DEFCONFIG" -D "$UNIXNU_DEVICE" --os "$OS_FLAG"
+          ./unixnu status --json --os "$OS_FLAG" > "$RUNNER_TEMP/status.json"
           python3 - "$RUNNER_TEMP/status.json" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
 
           status = json.loads(Path(sys.argv[1]).read_text())
           assert Path(status["profiles"]["arch"]).name == "arm64e"
-          assert Path(status["profiles"]["os"]).name == "ipados-27.0.1-24A446"
-          assert status["configuration"] == "j716f_ipados27_buildonly_defconfig"
+          assert Path(status["profiles"]["os"]).name == os.environ["OS_PROFILE"]
+          assert status["configuration"] == os.environ["DEFCONFIG"]
           modules = {(module["kind"], module["name"]): module for module in status["modules"]}
           assert modules[("refer", "xnu")]["pin"] == "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
           assert modules[("refer", "libpthread")]["pin"] == "1f4f5265b319111142f1bf3a27d4484ef5a98314"
           board = status["board"]
           assert board["os"]["xnu_version"] == "12377.121.6"
-          assert board["components"]["include"] == ["ArmDTPlatform", "ArmCpu"]
+          assert board["components"]["include"] == ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
           kernel = board["kernel"]
+          expected_os_series = "os:patches/xnu/series"
+          suffix = "ipados27-series" if os.environ["TARGET_ID"] == "ipados27" else "macos27-series"
           assert kernel["patch_series"] == [
               "arch:patches/xnu/series",
-              "device:patches/xnu/ipados27-buildonly-series",
-              "os:patches/xnu/series",
+              "soc:patches/xnu-12377/series",
+              expected_os_series,
+              f"device:patches/xnu-12377/{suffix}",
+              "device:patches/xnu-12377/j716f-swpac-probe.patch",
           ]
           assert kernel["archives"] == [
               "build-corecrypto-14.py",
@@ -104,54 +169,69 @@ jobs:
               "component:ArmDTPlatform",
               "component:ArmCpu",
               "build-libpthread-kernel.py",
+              "build-j716f-swpac.py",
           ]
           assert "embedded_components" not in kernel
-          prelink = kernel["prelink"]
-          assert prelink["kernel"] == (
-              "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/"
-              "mach.development.bcm2837.unstripped.noctf"
-          )
-          assert "tool" not in prelink and "roots" not in prelink
           config = Path(status["config_path"]).read_text().splitlines()
           for line in (
               "CONFIG_XNU_BUILD_ARCHIVES=y",
-              "CONFIG_XNU_ARM64_16K_PAGES=y",
-              "CONFIG_XNU_NATIVE_CS_HASH_CACHE=n",
+              "CONFIG_XNU_SW_PAC=y",
+              "CONFIG_XNU_SOURCE_CORECRYPTO14=y",
+              "CONFIG_XNU_SOURCE_PTHREAD=y",
               'CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
               "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
+              "CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n",
           ):
               assert line in config, f"missing {line}"
+          assert "CONFIG_XNU_ARM64_16K_PAGES=y" not in config
           patch_names = [Path(path).name for path in status["patch_order"]]
-          assert "sheng-platform-power.patch" in patch_names
-          assert "arm64-bcm2837-16k-option.patch" in patch_names
-          assert "darwin26-syscalls.patch" in patch_names
+          for required in (
+              "01-sw-pac-config-and-keys.patch",
+              "02-sw-pac-canonical-pointers.patch",
+              "03-sw-pac-sleh-synchronous.patch",
+              "15-pipa-platform-sleep.patch",
+              "18-pipa-psci-idle.patch",
+              "j716f-swpac-probe.patch",
+              "sheng-platform-power.patch",
+              "native-smp-secondary.patch",
+          ):
+              assert required in patch_names, f"missing patch {required}"
           assert "j716f-platform-sleep.patch" not in patch_names
           assert "j716f-staged-apps-union.patch" not in patch_names
-          assert all("/socs/sm8250/patches/xnu/" not in path.replace("\\", "/")
-                     for path in status["patch_order"])
+          mac_only = {
+              "04-macos-4k-512g-user-va.patch",
+              "05-macos-lockdown-mode-state-public.patch",
+              "07-trace-gpubundles-open-cs.patch",
+              "08-decmpfs-swpac-verify-clean.patch",
+              "19-pipa-bt-h4-pacfix-swpac.patch",
+          }
+          if os.environ["TARGET_ID"] == "ipados27":
+              assert not (mac_only & set(patch_names))
+          else:
+              assert mac_only <= set(patch_names)
           print(
-              f"Verified iPadOS 27 16K build-only target: {len(patch_names)} "
-              "patches (upstream arch/OS plus the inert sheng-platform-power anchor), "
-              "no J716F 17 patches"
+              f"Verified {os.environ['TARGET_ID']} 27 target: {len(patch_names)} patches "
+              "(arch + SM8250 12377 SoC + OS 27 + J716F SW-PAC series + probe)"
           )
           PY
 
-      - name: Build native kernel without prelink
+      - name: Build 27 kernel (SW-PAC)
         working-directory: unixnu
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ./unixnu build kernel -D "$UNIXNU_DEVICE" --os 27 --skip-prelink
+          ./unixnu build kernel -D "$UNIXNU_DEVICE" --os "$OS_FLAG" --skip-prelink
           python3 - <<'PY'
           import json
+          import os
           import struct
           from pathlib import Path
 
-          kernel = Path(
-              "out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/"
-              "kernel/kernel.macho"
-          )
+          profile = os.environ["OS_PROFILE"]
+          work = os.environ["DEFCONFIG"].removesuffix("_defconfig")
+          kernel = Path("out/j716f") / profile / work / "kernel/kernel.macho"
+          assert kernel.is_file(), f"missing {kernel}"
           data = kernel.read_bytes()
           magic, cputype, _, filetype = struct.unpack_from("<IIII", data)
           assert magic == 0xFEEDFACF, f"unexpected Mach-O magic: {magic:#x}"
@@ -161,7 +241,7 @@ jobs:
           assert record["prelink_skipped"] is True
           assert record["kernelcache_kexts_added"] is False
           print(
-              f"Verified native ARM64 MH_EXECUTE: {len(data)} bytes, "
+              f"Verified native arm64e MH_EXECUTE: {len(data)} bytes, "
               f"sha256={record['candidate_sha256']}"
           )
           PY
@@ -170,10 +250,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: j716f-ipados27-buildonly
+          name: j716f-27-${{ matrix.id }}-kernel
           if-no-files-found: warn
           retention-days: 7
           path: |
-            unixnu/out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/kernel/kernel.macho
-            unixnu/out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/kernel/kernel.json
-            unixnu/out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/logs/*.log
+            unixnu/out/j716f/**/kernel/kernel.macho
+            unixnu/out/j716f/**/kernel/kernel.json
+            unixnu/out/j716f/**/logs/*.log

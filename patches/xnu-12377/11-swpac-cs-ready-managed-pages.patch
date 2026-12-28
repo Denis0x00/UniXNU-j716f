@@ -1,0 +1,33 @@
+--- a/osfmk/vm/vm_fault.c	2026-12-10 05:47:03
++++ b/osfmk/vm/vm_fault.c	2026-12-10 05:47:19
+@@ -9796,15 +9796,28 @@
+ 	return result;
+ }
+ 
++int pipa_swpac_pa_is_managed(uint64_t pa);
++/* pipa: whether a physical address is a kernel-managed page (in the managed span or adopted outside it), for the Tier 2
++ * patcher's translation check; lock-free (pa_valid and the excluded-range table). */
++int
++pipa_swpac_pa_is_managed(uint64_t pa)
++{
++	return pmap_valid_page((ppnum_t)atop(pa)) ? 1 : 0;
++}
++
+ int pipa_swpac_pa_is_cs_ready(uint64_t pa);
+-/* pipa: why Tier 2 refused a page, for the patcher's log: [0] outside vm_pages, [1] no vm_page, [2] not all cs_validated,
++/* pipa: why Tier 2 refused a page, for the patcher's log: [0] not a kernel-managed page, [1] no vm_page, [2] not all cs_validated,
+  * [3] cs_tainted, [4] wpmapped, [5] busy, [6] validated in part (some subpages). */
+ volatile uint64_t pipa_swpac_cs_refusals[7];
+ int
+ pipa_swpac_pa_is_cs_ready(uint64_t pa)
+ {
+ 	ppnum_t pnum = (ppnum_t)(pa >> PAGE_SHIFT);
+-	if (pnum < vm_pages_first_pnum || pnum >= vm_pages_first_pnum + vm_pages_count) {
++	/* pipa: kernel-managed pages also lie outside the linear page array: those ml_static_mfree returned below it and the
++	 * adopted pages of the DRAM outside the managed span (window-outside-memory-adoption). pmap_valid_page() is true for
++	 * exactly the managed ones, which vm_page_find_canonical() finds through the radix tree; it would panic below
++	 * pmap_first_pnum. */
++	if (!pmap_valid_page(pnum)) {
+ 		os_atomic_inc(&pipa_swpac_cs_refusals[0], relaxed);
+ 		return 0;
+ 	}

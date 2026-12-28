@@ -1,0 +1,47 @@
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -68,6 +68,19 @@
+ 
+ static void get_error_attributes(vnode_t, struct attrlist *, uint64_t, user_addr_t,
+     size_t, int, caddr_t, vfs_context_t) __attribute__((noinline));
++
++/*
++ * The system volume here is Apple's sealed system cryptex, whose volume name is a build name ("...arm64eSystemCryptex") and cannot be
++ * changed on the volume. Programs are told the name a Mac's system volume has.
++ */
++static const char root_display_name[] = "Macintosh HD";
++static bool
++root_name_is_build_name(const char *name)
++{
++	static const char suffix[] = "SystemCryptex";
++	const size_t length = strlen(name);
++	return length >= sizeof(suffix) - 1 && !strcmp(name + length - (sizeof(suffix) - 1), suffix);
++}
+ 
+ static int getvolattrlist(vfs_context_t, vnode_t, struct attrlist *, user_addr_t,
+     size_t, uint64_t, enum uio_seg, int, int) __attribute__((noinline));
+@@ -1305,6 +1318,14 @@
+ 				release_str = 1;
+ 			}
+ 			cnl = strlen(cnp);
++			if (root_name_is_build_name(cnp)) {
++				if (release_str) {
++					vnode_putname(cnp);
++					release_str = 0;
++				}
++				cnp = root_display_name;
++				cnl = strlen(cnp);
++			}
+ 		} else {
+ 			getattrlist_findnamecomp(vp->v_mount->mnt_vfsstat.f_mntonname, &cnp, &cnl);
+ 		}
+@@ -1317,6 +1338,9 @@
+ 	}
+ 	if (alp->volattr & ATTR_VOL_NAME) {
+ 		vs.f_vol_name[MAXPATHLEN - 1] = '\0'; /* Ensure nul-termination */
++		if (root_name_is_build_name(vs.f_vol_name)) {
++			strlcpy(vs.f_vol_name, root_display_name, MAXPATHLEN);
++		}
+ 		varsize += roundup(strlen(vs.f_vol_name) + 1, 4);
+ 	}
+ 	if (alp->volattr & ATTR_VOL_MOUNTEDDEVICE) {

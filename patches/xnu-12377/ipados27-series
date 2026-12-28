@@ -1,0 +1,19 @@
+# J716F iPadOS 27.0.1 (24A446, xnu-12377.121.6, arm64e, 4 KiB pages) board series.
+# SW-PAC / ARMv8.2 platform patches ported from UniXNU-pipa-macos27 (same SM8250-AC SoC,
+# ARMv8.2-A Cortex-A77/A55 without FEAT_PAuth).
+# macOS-only patches (04/05/07/08/19) live in macos27-series; pipa-specific scheduler and
+# profiler patches (13/14/22) are intentionally not selected.
+01-sw-pac-config-and-keys.patch
+02-sw-pac-canonical-pointers.patch
+03-sw-pac-sleh-synchronous.patch
+06-smp-clean-cpu-ttep.patch
+09-swpac-skip-vmtc-revalidate.patch
+10-swpac-cs-ready-reasons.patch
+11-swpac-cs-ready-managed-pages.patch
+12-swpac-main-header-va.patch
+15-pipa-platform-sleep.patch
+16-pipa-no-gpu-carveout.patch
+17-swpac-anonymous-pages.patch
+18-pipa-psci-idle.patch
+21-root-volume-display-name.patch
+23-compressor-free-reserve-4k.patch

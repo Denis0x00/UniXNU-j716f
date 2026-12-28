@@ -1,0 +1,21 @@
+pipa: do not reserve the address range of Apple's GPU in every process (Safari could not start its page processes).
+
+--- a/osfmk/arm64/machine_routines.c	2026-12-15 23:43:56
++++ b/osfmk/arm64/machine_routines.c	2026-12-15 23:43:56
+@@ -191,11 +191,11 @@
+  * (pre-mapped) in each user address space.
+  */
+ static const struct vm_reserved_region vm_reserved_regions[] = {
+-	{
+-		.vmrr_name = "GPU Carveout",
+-		.vmrr_addr = MACH_VM_MIN_GPU_CARVEOUT_ADDRESS,
+-		.vmrr_size = (vm_map_size_t)(MACH_VM_MAX_GPU_CARVEOUT_ADDRESS - MACH_VM_MIN_GPU_CARVEOUT_ADDRESS)
+-	},
++	/*
++	 * pipa: no "GPU Carveout" (64 GiB to 448 GiB). Only Apple's AGX maps into user address spaces there; the Adreno has its own. With
++	 * 4 KiB pages a process has 512 GiB in all, and the carveout left at most 49 GiB in one piece: JavaScriptCore's Gigacage did not
++	 * fit and every WebKit page process crashed at launch.
++	 */
+ 	/*
+ 	 * Reserve the virtual memory space representing the commpage nesting region
+ 	 * to prevent user processes from allocating memory within it. The actual

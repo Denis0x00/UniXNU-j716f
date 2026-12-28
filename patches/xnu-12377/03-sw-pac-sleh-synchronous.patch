@@ -1,0 +1,205 @@
+Hook sleh_synchronous() and sleh_synchronous_sp1() for EL0/EL1 SW-PAC & ARMv8.2+/v8.3+/v8.4+ traps.
+
+When XNU_SW_PAC=1 (HAS_SW_PAC), uncategorized synchronous exceptions (ESR_EC_UNCATEGORIZED,
+ESR_EC_PAC_FAIL) from EL0, EL1 SP0, or EL1 SP1 are offered to Tier 3
+(`pipa_swpac_handle_sleh_ctx()` in `package/PipaSwPac.cpp`):
+  - Passes both `saved_state64(&context->ss)` and `neon_state64(&context->ns)` so NEON
+    instructions (`FEAT_SHA3` EOR3/BCAX/RAX1/XAR, `FEAT_SHA512`, `FEAT_FCMA`, `FJCVTZS`)
+    read/write the spilled `arm_context_t->ns.ns_64.v.q[0..31]` buffer that `exception_return`
+    reloads before `eret` (instead of clobbered live hardware `qN` registers).
+  - Re-signs modified `saved_state64` (`pc`/`cpsr`/`lr`/`x16`/`x17`) via `_ml_sign_thread_state`
+    under `HAS_APPLE_PAC` on the `sleh_synchronous` (SP0) path so `exception_return`'s
+    `AUTH_THREAD_STATE_IN_X0` -> `_ml_check_signed_state` succeeds after `pc` advances.
+  - Hooks `sleh_synchronous_sp1()` (dropping `__abortlike`/`__dead2` under `HAS_SW_PAC`) and
+    restores the full `arm_context_t` (`ELR_EL1`, `SPSR_EL1`, NEON, GPRs, `SP1`) + `eret` in
+    `fleh_synchronous_sp1` (`osfmk/arm64/locore.s`) when emulated.
+
+diff --git a/osfmk/arm64/locore.s b/osfmk/arm64/locore.s
+index 3f42af8..be5e393 100644
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -1643,7 +1643,57 @@ Lfleh_synchronous_sp1_skip_panic_lockdown:
+ 	cbz		x9, 0f
+ 	PUSH_FRAME
+ 	bl		EXT(sleh_synchronous_sp1)
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++	POP_FRAME_WITHOUT_LR
++	msr		DAIFSet, #DAIFSC_ALL
++	msr		SPSel, #1
++	mov		x0, x21
++	ldr		x1, [x0, SS64_PC]
++	ldr		w2, [x0, SS64_CPSR]
++	msr		ELR_EL1, x1
++	msr		SPSR_EL1, x2
++	ldr		w3, [x0, NS64_FPSR]
++	ldr		w4, [x0, NS64_FPCR]
++	msr		FPSR, x3
++	msr		FPCR, x4
++	ldp		q0, q1, [x0, NS64_Q0]
++	ldp		q2, q3, [x0, NS64_Q2]
++	ldp		q4, q5, [x0, NS64_Q4]
++	ldp		q6, q7, [x0, NS64_Q6]
++	ldp		q8, q9, [x0, NS64_Q8]
++	ldp		q10, q11, [x0, NS64_Q10]
++	ldp		q12, q13, [x0, NS64_Q12]
++	ldp		q14, q15, [x0, NS64_Q14]
++	ldp		q16, q17, [x0, NS64_Q16]
++	ldp		q18, q19, [x0, NS64_Q18]
++	ldp		q20, q21, [x0, NS64_Q20]
++	ldp		q22, q23, [x0, NS64_Q22]
++	ldp		q24, q25, [x0, NS64_Q24]
++	ldp		q26, q27, [x0, NS64_Q26]
++	ldp		q28, q29, [x0, NS64_Q28]
++	ldp		q30, q31, [x0, NS64_Q30]
++	ldp		x2, x3, [x0, SS64_X2]
++	ldp		x4, x5, [x0, SS64_X4]
++	ldp		x6, x7, [x0, SS64_X6]
++	ldp		x8, x9, [x0, SS64_X8]
++	ldp		x10, x11, [x0, SS64_X10]
++	ldp		x12, x13, [x0, SS64_X12]
++	ldp		x14, x15, [x0, SS64_X14]
++	ldp		x16, x17, [x0, SS64_X16]
++	ldp		x18, x19, [x0, SS64_X18]
++	ldp		x20, x21, [x0, SS64_X20]
++	ldp		x22, x23, [x0, SS64_X22]
++	ldp		x24, x25, [x0, SS64_X24]
++	ldp		x26, x27, [x0, SS64_X26]
++	ldp		x28, fp, [x0, SS64_X28]
++	ldr		lr, [x0, SS64_LR]
++	ldr		x1, [x0, SS64_SP]
++	mov		sp, x1
++	ldp		x0, x1, [x0, SS64_X0]
++	eret
++#else
+ 	b 		.
++#endif /* HAS_SW_PAC */
+ 0:
+ 	PUSH_FRAME
+ 	bl		EXT(el1_sp1_synchronous_vector_long_invalid_kstack)
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 0554aa8..76147d8 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -142,7 +142,11 @@ _Static_assert(ARM64_KDBG_CODE_GUEST <= UINT16_MAX, "arm64 KDBG trace codes out
+ 
+ void panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss) __abortlike;
+ 
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++void sleh_synchronous_sp1(arm_context_t *, uint64_t, vm_offset_t);
++#else
+ void sleh_synchronous_sp1(arm_context_t *, uint64_t, vm_offset_t) __abortlike;
++#endif /* HAS_SW_PAC */
+ void sleh_synchronous(arm_context_t *, uint64_t, vm_offset_t, bool);
+ 
+ 
+@@ -665,12 +669,95 @@ panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss)
+ 	    state->pc, state->cpsr, state->esr, state->far);
+ }
+ 
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++extern int pipa_swpac_handle_sleh_ctx(void *arm_saved_state64, void *arm_neon_state64,
++    uint64_t esr, int is_el1) __attribute__((weak_import));
++extern int pipa_swpac_handle_sleh(void *arm_saved_state64, uint64_t esr, int is_el1)
++    __attribute__((weak_import));
++
++static struct {
++	uint32_t active;
++} __attribute__((aligned(128))) swpac_el1_guard[MAX_CPUS];
++
++static bool
++swpac_try_handle_synchronous(arm_context_t *context, uint64_t esr, bool is_el1, bool is_sp1)
++{
++	if (&pipa_swpac_handle_sleh_ctx == NULL && &pipa_swpac_handle_sleh == NULL) {
++		return false;
++	}
++	esr_exception_class_t ec = ESR_EC(esr);
++	if (ec != ESR_EC_UNCATEGORIZED && ec != ESR_EC_PAC_FAIL) {
++		return false;
++	}
++	arm_saved_state_t *state = &context->ss;
++	void *ss64 = (void *)saved_state64(state);
++	void *ns64 = is_neon_saved_state64(&context->ns) ? (void *)neon_state64(&context->ns) : NULL;
++	int handled = 0;
++	if (!is_el1) {
++		handled = (&pipa_swpac_handle_sleh_ctx != NULL)
++		    ? pipa_swpac_handle_sleh_ctx(ss64, ns64, esr, 0)
++		    : pipa_swpac_handle_sleh(ss64, esr, 0);
++	} else {
++		unsigned int cpu = (unsigned int)cpu_number();
++		if (cpu >= MAX_CPUS) {
++			return false;
++		}
++		if (os_atomic_xchg(&swpac_el1_guard[cpu].active, 1U, acquire) != 0U) {
++			/* Non-reentrant EL1 guard: nested fault falls through to kernel panic. */
++			return false;
++		}
++		handled = (&pipa_swpac_handle_sleh_ctx != NULL)
++		    ? pipa_swpac_handle_sleh_ctx(ss64, ns64, esr, 1)
++		    : pipa_swpac_handle_sleh(ss64, esr, 1);
++		os_atomic_store(&swpac_el1_guard[cpu].active, 0U, release);
++	}
++#if defined(HAS_APPLE_PAC)
++	/* Re-sign modified saved_state64 (pc/cpsr/lr/x16/x17) so exception_return's
++	 * AUTH_THREAD_STATE_IN_X0 -> ml_check_signed_state matches after emulation. */
++	if (handled != 0 && !is_sp1) {
++		uint64_t intr = ml_pac_safe_interrupts_disable();
++		asm volatile (
++			"mov\tx9, lr\n"
++			"mov\tx0, %[iss]\n"
++			"msr\tSPSel, #1\n"
++			"ldr\tx1, [x0, %[SS64_PC]]\n"
++			"ldr\tw2, [x0, %[SS64_CPSR]]\n"
++			"ldr\tx3, [x0, %[SS64_LR]]\n"
++			"ldp\tx4, x5, [x0, %[SS64_X16]]\n"
++			"bl\t_ml_sign_thread_state\n"
++			"msr\tSPSel, #0\n"
++			"mov\tlr, x9\n"
++			:
++			: [iss]       "r"(state),
++			  [SS64_PC]   "i"(ss64_offsetof(pc)),
++			  [SS64_CPSR] "i"(ss64_offsetof(cpsr)),
++			  [SS64_LR]   "i"(ss64_offsetof(lr)),
++			  [SS64_X16]  "i"(ss64_offsetof(x[16]))
++			: "x0", "x1", "x2", "x3", "x4", "x5", "x9", "x16", "x17", "memory"
++		);
++		ml_pac_safe_interrupts_restore(intr);
++	}
++#else
++	(void)is_sp1;
++#endif /* defined(HAS_APPLE_PAC) */
++	return handled != 0;
++}
++#endif /* HAS_SW_PAC */
++
+ void
+ sleh_synchronous_sp1(arm_context_t *context, uint64_t esr, vm_offset_t far __unused)
+ {
+ 	esr_exception_class_t  class = ESR_EC(esr);
+ 	arm_saved_state_t    * state = &context->ss;
+ 
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++	if (__improbable((class == ESR_EC_UNCATEGORIZED || class == ESR_EC_PAC_FAIL) &&
++	    is_saved_state64(state) &&
++	    swpac_try_handle_synchronous(context, esr, true, true))) {
++		return;
++	}
++#endif /* HAS_SW_PAC */
++
+ 	switch (class) {
+ 	case ESR_EC_UNCATEGORIZED:
+ 	{
+@@ -804,6 +891,14 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+ #endif
+ 	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
+ 
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++	if (__improbable((class == ESR_EC_UNCATEGORIZED || class == ESR_EC_PAC_FAIL) &&
++	    is_saved_state64(state) &&
++	    swpac_try_handle_synchronous(context, esr, !is_user, false))) {
++		return;
++	}
++#endif /* HAS_SW_PAC */
++
+ #if CONFIG_SPTM
+ 	// Lockdown should only be initiated for kernel exceptions
+ 	assert(!(is_user && did_initiate_panic_lockdown));

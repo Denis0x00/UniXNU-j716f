@@ -1,0 +1,23 @@
+# J716F macOS 27.3 (26C5035r, xnu-12377.121.6, arm64e, 4 KiB pages) board series.
+# Same SW-PAC core as iPadOS 27 plus the macOS-only SW-PAC fixes (4K/512 GiB user VA,
+# lockdown state visibility, GPU bundle open CS, decmpfs verify, bluetoothd H4 PAC guard).
+# pipa-specific scheduler and profiler patches (13/14/22) are intentionally not selected.
+01-sw-pac-config-and-keys.patch
+02-sw-pac-canonical-pointers.patch
+03-sw-pac-sleh-synchronous.patch
+04-macos-4k-512g-user-va.patch
+05-macos-lockdown-mode-state-public.patch
+06-smp-clean-cpu-ttep.patch
+07-trace-gpubundles-open-cs.patch
+08-decmpfs-swpac-verify-clean.patch
+09-swpac-skip-vmtc-revalidate.patch
+10-swpac-cs-ready-reasons.patch
+11-swpac-cs-ready-managed-pages.patch
+12-swpac-main-header-va.patch
+15-pipa-platform-sleep.patch
+16-pipa-no-gpu-carveout.patch
+17-swpac-anonymous-pages.patch
+18-pipa-psci-idle.patch
+19-pipa-bt-h4-pacfix-swpac.patch
+21-root-volume-display-name.patch
+23-compressor-free-reserve-4k.patch

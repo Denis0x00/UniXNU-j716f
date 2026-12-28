@@ -1,0 +1,21 @@
+pipa: the current task's main executable header address, for the Tier 2 patcher (sw-pac-rewrite=2). load_machfile() re-reads
+the header pages of every program it starts and checks them against the signature, so the patcher must leave those pages alone.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -9796,6 +9796,15 @@
+ 	return result;
+ }
+ 
++uint64_t pipa_swpac_main_header_va(void);
++/* pipa: 0 while unknown (a forked child before its exec). */
++uint64_t
++pipa_swpac_main_header_va(void)
++{
++	task_t task = current_task();
++	return task != TASK_NULL ? (uint64_t)task->mach_header_vm_address : 0;
++}
++
+ int pipa_swpac_pa_is_managed(uint64_t pa);
+ /* pipa: whether a physical address is a kernel-managed page (in the managed span or adopted outside it), for the Tier 2
+  * patcher's translation check; lock-free (pa_valid and the excluded-range table). */

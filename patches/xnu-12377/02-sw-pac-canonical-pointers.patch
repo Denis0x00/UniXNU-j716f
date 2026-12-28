@@ -1,0 +1,79 @@
+Emit canonical unsigned pointers in 4K shared-region paging and zero SCTLR PAC bits under HAS_SW_PAC.
+
+  - osfmk/arm64/proc_reg.h: override SCTLR_PAC_KEYS_ENABLED to 0ULL when HAS_SW_PAC=1
+    so boot/idle/reset SCTLR_EL1 updates never set ARMv8.3 RES0 bits.
+  - osfmk/vm/vm_shared_region.c: in `vm_shared_region_slide_part_v5()` (from
+    native-4k-shared-region-slide.patch), route authenticated rebases through
+    weak-imported `pipa_swpac_sign_user_ptr()` (canonical unsigned in default
+    `sw-pac=canonical`, QARMA-64 signed in `sw-pac=qarma`), avoiding hardware
+    `pmap_sign_user_ptr()` PAC instructions.
+  - makedefs/MakeInc.def: propagate `XNU_SW_PAC=1` to `-DXNU_SW_PAC=1` on
+    BCM2837 targets alongside `arm64e-threaded-starts.patch`.
+
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -621,7 +621,12 @@
+ // 13    PACDB_ENABLED  AddPACDB and AuthDB functions enabled
+ #define SCTLR_PACDB_ENABLED       (1ULL << 13)
+ 
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++/* ARMv8.2-A CPUs lack FEAT_PAuth; keep SCTLR_EL1 EnIA/EnIB/EnDA/EnDB RES0. */
++#define SCTLR_PAC_KEYS_ENABLED    0ULL
++#else
+ #define SCTLR_PAC_KEYS_ENABLED    (SCTLR_PACIA_ENABLED | SCTLR_PACIB_ENABLED | SCTLR_PACDA_ENABLED | SCTLR_PACDB_ENABLED)
++#endif /* HAS_SW_PAC */
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
+ // 36    BT1 PACIxSP acts as a BTI C landing pad rather than BTI JC at EL1
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -3635,6 +3635,10 @@ vm_shared_region_slide_part_v5(
+ 	const uint64_t value_add = s_info->value_add;
+ 	const uint32_t part_start = part * PAGE_SIZE;
+ 	uint8_t *page_content = (uint8_t *)vaddr;
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++	extern uint64_t pipa_swpac_sign_user_ptr(uint64_t ptr, uint32_t key_id, uint64_t discriminator)
++	    __attribute__((weak_import));
++#endif /* HAS_SW_PAC */
+ 
+ 	*next = VM_SR_PART_NONE;
+ 	if (start < part_start || start >= part_start + PAGE_SIZE || (start & 7)) {
+@@ -3669,6 +3673,13 @@ vm_shared_region_slide_part_v5(
+ 					uintptr_t pageOffset = rebaseLocation - page_content;
+ 					discriminator = __builtin_ptrauth_blend_discriminator((void*)(((uintptr_t)uservaddr) + pageOffset), discriminator);
+ 				}
++#if defined(HAS_SW_PAC) && HAS_SW_PAC
++				if (si->si_ptrauth && !arm_user_jop_disabled() && &pipa_swpac_sign_user_ptr != NULL) {
++					uint32_t sw_key = keyIsData ? 2U : 0U; /* SWPAC_KEY_DA : SWPAC_KEY_IA */
++					value = pipa_swpac_sign_user_ptr(value, sw_key, discriminator);
++				}
++				memcpy(rebaseLocation, &value, sizeof(value));
++#else /* !HAS_SW_PAC */
+ 				if (jop_key != 0 && si->si_ptrauth && !arm_user_jop_disabled()) {
+ #if CONFIG_SPTM
+ 					pmap_batch_sign_user_ptr(rebaseLocation, (void *)value, key, discriminator, jop_key);
+@@ -3679,6 +3690,7 @@ vm_shared_region_slide_part_v5(
+ 				} else {
+ 					memcpy(rebaseLocation, &value, sizeof(value));
+ 				}
++#endif /* HAS_SW_PAC */
+ #endif /* __has_feature(ptrauth_calls) */
+ 			} else {
+ 				value += high8;
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -79,7 +79,11 @@ COMPONENT_LIST	= osfmk bsd libkern iokit pexpert libsa security san
+ COMPONENT	= $(if $(word 2,$(subst /, ,$(RELATIVE_SOURCE_PATH))),$(word 2,$(subst /, ,$(RELATIVE_SOURCE_PATH))),$(firstword $(subst /, ,$(RELATIVE_SOURCE_PATH))))
+ COMPONENT_IMPORT_LIST = $(filter-out $(COMPONENT),$(COMPONENT_LIST))
+ 
++ifeq ($(XNU_SW_PAC),1)
++MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -DXNU_SW_PAC=1
++else
+ MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
++endif
+ MACHINE_FLAGS_ARM64_T8101 = -DARM64_BOARD_CONFIG_T8101			-mcpu=apple-a14
+ MACHINE_FLAGS_ARM64_T8103 = -DARM64_BOARD_CONFIG_T8103                  -mcpu=apple-a14
+ MACHINE_FLAGS_ARM64_T6000 = -DARM64_BOARD_CONFIG_T6000			-mcpu=apple-a14

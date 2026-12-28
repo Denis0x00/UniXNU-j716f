@@ -1,0 +1,45 @@
+Expose pipa_swpac_pa_is_cs_ready() to gate Tier 2 EL0 dynamic patching on
+code-sign-validated non-tainted resident pages, and skip post-crash
+revalidate_text_page() when Tier 2 SW-PAC patching is enabled.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -9796,6 +9796,27 @@
+ 	return result;
+ }
+ 
++int pipa_swpac_pa_is_cs_ready(uint64_t pa);
++int
++pipa_swpac_pa_is_cs_ready(uint64_t pa)
++{
++	ppnum_t pnum = (ppnum_t)(pa >> PAGE_SHIFT);
++	if (pnum < vm_pages_first_pnum || pnum >= vm_pages_first_pnum + vm_pages_count) {
++		return 0;
++	}
++	vm_page_t m = vm_page_find_canonical(pnum);
++	if (m == VM_PAGE_NULL) {
++		return 0;
++	}
++	if (m->vmp_cs_validated != VMP_CS_ALL_TRUE ||
++	    m->vmp_cs_tainted != VMP_CS_ALL_FALSE ||
++	    m->vmp_wpmapped ||
++	    m->vmp_busy) {
++		return 0;
++	}
++	return 1;
++}
++
+ /*
+  * A fatal process error has occurred in the given task.
+  * Recheck the code signing of the text page at the given
+@@ -9825,6 +9846,10 @@
+ 	if (task->map == NULL) {
+ 		return KERN_SUCCESS;
+ 	}
++	extern int pipa_swpac_patcher_is_enabled(void) __attribute__((weak_import));
++	if (&pipa_swpac_patcher_is_enabled != NULL && pipa_swpac_patcher_is_enabled()) {
++		return KERN_SUCCESS;
++	}
+ 
+ 	kr = vmtc_revalidate_lookup(map, ctx, code_addr, &object, &offset, &page, &prot);
+ 	if (kr != KERN_SUCCESS) {

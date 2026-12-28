@@ -1,0 +1,47 @@
+pipa: count why pipa_swpac_pa_is_cs_ready() refuses a page (pipa_swpac_cs_refusals[7]), for Tier 2's refusal log.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -9797,23 +9797,38 @@
+ }
+ 
+ int pipa_swpac_pa_is_cs_ready(uint64_t pa);
++/* pipa: why Tier 2 refused a page, for the patcher's log: [0] outside vm_pages, [1] no vm_page, [2] not all cs_validated,
++ * [3] cs_tainted, [4] wpmapped, [5] busy, [6] validated in part (some subpages). */
++volatile uint64_t pipa_swpac_cs_refusals[7];
+ int
+ pipa_swpac_pa_is_cs_ready(uint64_t pa)
+ {
+ 	ppnum_t pnum = (ppnum_t)(pa >> PAGE_SHIFT);
+ 	if (pnum < vm_pages_first_pnum || pnum >= vm_pages_first_pnum + vm_pages_count) {
++		os_atomic_inc(&pipa_swpac_cs_refusals[0], relaxed);
+ 		return 0;
+ 	}
+ 	vm_page_t m = vm_page_find_canonical(pnum);
+ 	if (m == VM_PAGE_NULL) {
++		os_atomic_inc(&pipa_swpac_cs_refusals[1], relaxed);
+ 		return 0;
+ 	}
+-	if (m->vmp_cs_validated != VMP_CS_ALL_TRUE ||
+-	    m->vmp_cs_tainted != VMP_CS_ALL_FALSE ||
+-	    m->vmp_wpmapped ||
+-	    m->vmp_busy) {
++	if (m->vmp_cs_validated != VMP_CS_ALL_TRUE) {
++		os_atomic_inc(&pipa_swpac_cs_refusals[m->vmp_cs_validated == VMP_CS_ALL_FALSE ? 2 : 6], relaxed);
+ 		return 0;
+ 	}
++	if (m->vmp_cs_tainted != VMP_CS_ALL_FALSE) {
++		os_atomic_inc(&pipa_swpac_cs_refusals[3], relaxed);
++		return 0;
++	}
++	if (m->vmp_wpmapped) {
++		os_atomic_inc(&pipa_swpac_cs_refusals[4], relaxed);
++		return 0;
++	}
++	if (m->vmp_busy) {
++		os_atomic_inc(&pipa_swpac_cs_refusals[5], relaxed);
++		return 0;
++	}
+ 	return 1;
+ }
+ 

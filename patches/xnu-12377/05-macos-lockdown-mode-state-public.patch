@@ -1,0 +1,44 @@
+From: UniXNU-pipa-macos27 <dev@unixnu.local>
+Subject: [PATCH] lockdown_mode: expose security.mac.lockdown_mode_state_public for macOS 27.3
+
+macOS 27.3 (26C5035r) libsystem_darwin.dylib's os_lockdown_mode_enabled()
+(called by /sbin/launchd immediately after "Early boot complete. Continuing
+system boot." when MTESystemWidePreflight is off) queries the Darwin 26
+sysctl "security.mac.lockdown_mode_state_public" (8-byte buffer) and calls
+abort() if sysctlbyname() returns -1 (ENOENT).
+
+xnu-12377 only exposes "security.mac.lockdown_mode_state". Add the public
+read-only sysctl forwarding get_lockdown_mode_state() (8-byte uint64_t, or
+4-byte int if requested) so launchd and post-early-boot daemons proceed
+cleanly on macOS 27.3.
+---
+ bsd/kern/lockdown_mode.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/bsd/kern/lockdown_mode.c b/bsd/kern/lockdown_mode.c
+index 1111111..2222222 100644
+--- a/bsd/kern/lockdown_mode.c
++++ b/bsd/kern/lockdown_mode.c
+@@ -40,6 +40,22 @@ int lockdown_mode_state = 0;
+ SYSCTL_DECL(_security_mac);
+ SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state, CTLFLAG_RD | CTLFLAG_LOCKED, &lockdown_mode_state, 0, "Lockdown Mode state");
+ 
++static int
++sysctl_lockdown_mode_state_public SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int state = get_lockdown_mode_state();
++	if (req->oldptr != USER_ADDR_NULL && req->oldlen == sizeof(int)) {
++		return SYSCTL_OUT(req, &state, sizeof(state));
++	}
++	uint64_t val = (uint64_t)state;
++	return SYSCTL_OUT(req, &val, sizeof(val));
++}
++
++SYSCTL_PROC(_security_mac, OID_AUTO, lockdown_mode_state_public,
++    CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
++    NULL, 0, sysctl_lockdown_mode_state_public, "Q", "Lockdown Mode state (public)");
++
+ __startup_func
+ void
+ lockdown_mode_init(void)

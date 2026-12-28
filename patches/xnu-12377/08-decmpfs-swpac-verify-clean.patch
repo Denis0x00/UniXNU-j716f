@@ -1,0 +1,118 @@
+Verify partial decmpfs compressed clusters from a freshly decompressed clean buffer
+and preserve CS validation on untouched already-valid resident pages when Tier 2
+SW-PAC dynamic code patching is enabled.
+
+Without aborting (instead of UPL_COMMIT_CLEAR_DIRTY-committing) the untouched
+valid pages in a multi-page verify cluster, vm_upl_commit_range() clears
+m->vmp_cs_validated and disconnects pmaps on Tier-2-patched sibling pages,
+forcing cs_validate_page() to hash modified bytes and permanently taint
+dyld_shared_cache pages.
+
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -1595,17 +1595,47 @@
+ 
+ 	if (!err && verify_block_size) {
+ 		size_t cur_verify_block_size = verify_block_size;
++		extern int pipa_swpac_patcher_is_enabled(void) __attribute__((weak_import));
++		bool swpac_valid = (num_valid_pages > 0 &&
++		    &pipa_swpac_patcher_is_enabled != NULL && pipa_swpac_patcher_is_enabled());
++		bool verified_clean = false;
+ 
+ 		extern void *cs_text_fixup_signed_copy(struct vnode *, off_t, const void *, size_t);
+-		void *signed_data = cs_text_fixup_signed_copy(vp, uplPos, vec.buf, rounded_uplSize);
+-		if (signed_data) {
+-			printf("decmpfs: signed-text verification snapshot %s offset=%lld bytes=%u\n",
+-			    vp->v_name, (long long)uplPos, (unsigned)rounded_uplSize);
++		if (swpac_valid) {
++			void *clean_buf = kalloc_data((size_t)rounded_uplSize, Z_WAITOK);
++			if (clean_buf != NULL) {
++				decmpfs_vector clean_vec = {
++					.buf = (char *)clean_buf,
++					.size = (user_ssize_t)rounded_uplSize,
++				};
++				uint64_t clean_read = 0;
++				err = decmpfs_fetch_uncompressed_data(vp, cp, hdr, uplPos, uplSize, 1, &clean_vec, &clean_read);
++				if (!err) {
++					if (clean_read < (uint64_t)rounded_uplSize) {
++						memset((char *)clean_buf + clean_read, 0, (size_t)(rounded_uplSize - clean_read));
++					}
++					void *clean_signed = cs_text_fixup_signed_copy(vp, uplPos, clean_buf, rounded_uplSize);
++					err = VNOP_VERIFY(vp, uplPos, clean_signed ? clean_signed : clean_buf, rounded_uplSize,
++					    &cur_verify_block_size, NULL, 0, NULL, NULL);
++					if (clean_signed) {
++						kfree_data(clean_signed, rounded_uplSize);
++					}
++				}
++				kfree_data(clean_buf, (size_t)rounded_uplSize);
++				verified_clean = true;
++			}
+ 		}
+-		err = VNOP_VERIFY(vp, uplPos, signed_data ? signed_data : vec.buf, rounded_uplSize,
+-		    &cur_verify_block_size, NULL, 0, NULL, NULL);
+-		if (signed_data) {
+-			kfree_data(signed_data, rounded_uplSize);
++		if (!verified_clean) {
++			void *signed_data = cs_text_fixup_signed_copy(vp, uplPos, vec.buf, rounded_uplSize);
++			if (signed_data) {
++				printf("decmpfs: signed-text verification snapshot %s offset=%lld bytes=%u\n",
++				    vp->v_name, (long long)uplPos, (unsigned)rounded_uplSize);
++			}
++			err = VNOP_VERIFY(vp, uplPos, signed_data ? signed_data : vec.buf, rounded_uplSize,
++			    &cur_verify_block_size, NULL, 0, NULL, NULL);
++			if (signed_data) {
++				kfree_data(signed_data, rounded_uplSize);
++			}
+ 		}
+ 		if (err) {
+ 			ErrorLogWithPath("Verification failed with error %d, uplPos = %lld, uplSize = %d, did_read = %d, valid_pages = %d, invalid_pages = %d, tail_page_valid = %d\n",
+@@ -1614,6 +1644,24 @@
+ 		/* XXX : If the verify block size changes, redo the read */
+ 	}
+ 
++	bool split_valid = false;
++	bool valid_pages[256];
++	size_t total_pages = (!err && rounded_uplSize > 0) ? ((size_t)rounded_uplSize / PAGE_SIZE) : 0;
++	if (total_pages > 0 && num_valid_pages > 0 && verify_block_size > PAGE_SIZE &&
++	    total_pages <= (sizeof(valid_pages) / sizeof(valid_pages[0]))) {
++		extern int pipa_swpac_patcher_is_enabled(void) __attribute__((weak_import));
++		if (&pipa_swpac_patcher_is_enabled != NULL && pipa_swpac_patcher_is_enabled()) {
++			upl_page_info_t *vinfo = ubc_upl_pageinfo(pl);
++			int pl_pg = (int)(pl_offset / PAGE_SIZE);
++			if (vinfo != NULL) {
++				for (size_t pg = 0; pg < total_pages; pg++) {
++					valid_pages[pg] = upl_valid_page(vinfo, pl_pg + (int)pg) ? true : false;
++				}
++				split_valid = true;
++			}
++		}
++	}
++
+ #if CONFIG_IOSCHED
+ 	upl_unmark_decmp(pl);
+ #endif /* CONFIG_IOSCHED */
+@@ -1624,7 +1672,23 @@
+ 	} else {
+ 		if (!err) {
+ 			/* commit our pages */
+-			kr = commit_upl(pl, pl_offset, (size_t)rounded_uplSize, UPL_COMMIT_FREE_ON_EMPTY, 0 /* commit */);
++			if (split_valid) {
++				size_t pg = 0;
++				while (pg < total_pages) {
++					bool is_val = valid_pages[pg];
++					size_t run = 1;
++					while (pg + run < total_pages && valid_pages[pg + run] == is_val) {
++						run++;
++					}
++					kr = commit_upl(pl, (upl_offset_t)(pl_offset + pg * PAGE_SIZE),
++					    run * PAGE_SIZE,
++					    is_val ? UPL_ABORT_FREE_ON_EMPTY : UPL_COMMIT_FREE_ON_EMPTY,
++					    is_val ? 1 : 0);
++					pg += run;
++				}
++			} else {
++				kr = commit_upl(pl, pl_offset, (size_t)rounded_uplSize, UPL_COMMIT_FREE_ON_EMPTY, 0 /* commit */);
++			}
+ 			/* If there were any pages after the page containing EOF, abort them. */
+ 			if (rounded_uplSize < size) {
+ 				kr = commit_upl(pl, (upl_offset_t)(pl_offset + rounded_uplSize), (size_t)(size - rounded_uplSize),

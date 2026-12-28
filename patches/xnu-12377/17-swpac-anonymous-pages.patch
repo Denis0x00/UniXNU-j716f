@@ -1,0 +1,16 @@
+--- a/osfmk/vm/vm_fault.c	2026-12-19 02:56:48
++++ b/osfmk/vm/vm_fault.c	2026-12-19 02:56:48
+@@ -9835,6 +9835,13 @@
+ 		os_atomic_inc(&pipa_swpac_cs_refusals[1], relaxed);
+ 		return 0;
+ 	}
++	/* pipa: anonymous memory (JavaScript JIT code, private copies) has no code signature to validate and is never checked
++	 * again on page-in, so it may be rewritten. JIT code is generated at run time, is therefore never cs_validated, and
++	 * without this every pointer-authenticating instruction in it trapped on every execution. */
++	vm_object_t object = VM_PAGE_OBJECT(m);
++	if (object != VM_OBJECT_NULL && object->internal && m->vmp_cs_tainted == VMP_CS_ALL_FALSE && !m->vmp_busy) {
++		return 1;
++	}
+ 	if (m->vmp_cs_validated != VMP_CS_ALL_TRUE) {
+ 		os_atomic_inc(&pipa_swpac_cs_refusals[m->vmp_cs_validated == VMP_CS_ALL_FALSE ? 2 : 6], relaxed);
+ 		return 0;

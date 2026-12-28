@@ -1,0 +1,25 @@
+Clean cpu_ttep and full CpuDataEntries to PoC before starting a secondary CPU.
+
+In common_start (osfmk/arm64/start.s), secondary cores run with MMU and D-cache
+off until SCTLR_EL1.M is set, and load TTBR1_EL1 directly from physical
+cpu_ttep (adrp/ldr). On Qualcomm SM8250, non-cacheable loads with MMU off
+bypass CPU 0's L1/L2 D-cache; ArmCpu::startCPU only cleans LowResetVectorBase,
+ResetHandlerData, and const_boot_args, while cpu_ttep lives before
+const_boot_args and was never cleaned after arm_vm_init wrote it. Uncleaned
+cpu_ttep causes secondary cores to load TTBR1_EL1 = 0 and fault on the first
+virtual branch, triggering "cpu 1 failed to boot for the first time, waited 1
+seconds @processor.c:1066".
+
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -932,7 +932,8 @@
+ 
+ 		configure_coresight_registers(cpu_data_ptr);
+ 
+-		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
++		flush_dcache((vm_offset_t)&CpuDataEntries[0], sizeof(CpuDataEntries), FALSE);
++		flush_dcache((vm_offset_t)&cpu_ttep, sizeof(cpu_ttep), FALSE);
+ 		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
+ #if CONFIG_SPTM
+ 		/**

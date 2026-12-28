@@ -1,0 +1,58 @@
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -480,8 +480,32 @@
+ 
+ 	return ipending || (nirqc != irqc);
+ }
++
++/*
++ * pipa: PSCI idle core power-down (ArmCpu, boot-arg armcpu-psci-idle). The CPU driver installs the hooks; NULL means plain WFI.
++ */
++extern boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer, boolean_t (*migrate_local_timers)(void));
++extern void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id);
++boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer, boolean_t (*migrate_local_timers)(void)) = NULL;
++void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = NULL;
+ 
+ /*
++ * The core's local timer stops while it is powered down, so its timers go to the boot core (which never powers down), as
++ * ml_cpu_down moves them. Interrupts are masked.
++ */
++static boolean_t
++pipa_idle_migrate_timers(void)
++{
++	cpu_data_t *cdp = getCpuDatap();
++
++	if (cdp == &BootCpuData) {
++		return FALSE;
++	}
++	timer_queue_shutdown(BootCpuData.cpu_number, &cdp->rtclock_timer.queue, &BootCpuData.rtclock_timer.queue);
++	return cpu_signal(&BootCpuData, SIGPTimerLocal, NULL, NULL) == KERN_SUCCESS;
++}
++
++/*
+  *	Routine:	cpu_idle
+  *	Function:
+  */
+@@ -619,7 +643,11 @@
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
+ #else
+-		__builtin_arm_wfi();
++		/* pipa: a power-down returns through the reset vector, not here. FALSE: not taken, wait in WFI. */
++		if (arm64_platform_idle_enter_hook == NULL ||
++		    !arm64_platform_idle_enter_hook(cpu_data_ptr->cpu_id, FALSE, pipa_idle_migrate_timers)) {
++			__builtin_arm_wfi();
++		}
+ #endif
+ 
+ #if defined(APPLETYPHOON)
+@@ -672,6 +700,9 @@
+ 	/* Back from WFI, unlock OSLAR and EDLAR. */
+ 	if (from_reset) {
+ 		configure_coresight_registers(cpu_data_ptr);
++		if (arm64_platform_idle_resume_hook != NULL) {
++			arm64_platform_idle_resume_hook(cpu_data_ptr->cpu_id);
++		}
+ 	}
+ 
+ #if CONFIG_CPU_COUNTERS

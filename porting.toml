@@ -35,13 +35,13 @@ inputs = [
 configuration = [
   "board.toml uses schema_version = 2 with example = false, os_profile = ipados-17.7.11-21H461, and 11 SoC-compatible components (ArmDTPlatform, ArmCpu, SoftwareAES, RamBlock, GopFramebuffer, AppleKeyStoreState, XnuPrelink, DarwinBoot, AdrenoFirmware, AdrenoPM4, ArmSmmu4K); upstream Adreno740/AdrenoMetal/ShengHidInput remain excluded from board.toml [components] because upstream components.toml hard-couples them to Sm8550Platform and ShengNovatekTouch.",
   "configs/j716f_defconfig targets the default hardware-verified Stage 7+ desktop build (RAM Data + SystemOS union + GopFramebuffer + AppleKeyStoreState); configs/j716f_stage6_defconfig preserves the minimal Stage 6 single-core APFS root baseline, and configs/j716f_stage7_defconfig is retained as a backwards-compatible alias.",
-  "The os_overrides table for ipados-27.0.1-24A446 selects configs/j716f_ipados27_buildonly_defconfig and only the generic upstream ArmDTPlatform/ArmCpu arm64e build path: 16 KiB pages, xnu-12377.121.6 arch+OS patches with device:patches/xnu/ipados27-buildonly-series applying upstream sheng-platform-power.patch as the XNU_SHENG_PMGR anchor required by zzz-boot-progress.patch (compiled out because CONFIG_XNU_SHENG_PMGR is unset), corecrypto/libpthread archives, no J716F 17 archives or embedded components, and no prelink tool/roots; the default remains iPadOS 17.7.11.",
+  "The os_overrides tables for ipados-27.0.1-24A446 and macos-27.3-26C5035r select configs/j716f_ipados27_defconfig and configs/j716f_macos27_defconfig: official 4 KiB arm64e pages, xnu-12377.121.6 with CONFIG_XNU_SW_PAC=y (Tier 2 trap-once patcher + Tier 3 EL0/EL1 emulator in package/swpac, archived by scripts/build-j716f-swpac.py), patch order arch:patches/xnu/series -> soc:patches/xnu-12377/series -> os:patches/xnu/series -> device:patches/xnu-12377/{ipados27,macos27}-series -> device:patches/xnu-12377/j716f-swpac-probe.patch, and generic ArmDTPlatform/ArmCpu/corecrypto/libpthread/XnuPrelink components. The default remains iPadOS 17.7.11. The j716f-emit-prelink.py 17 prelude is scoped to the iPadOS 17 override so the 27 profiles inherit the upstream XnuPrelink profile prelink spec.",
   "feeds.toml points the sm8250 SoC feed to socs/sm8250; unixnu.lock pins upstream Apple OSS and mu_basecore commits.",
 ]
 procedure = [
   "Run ./unixnu defconfig j716f_defconfig -D ../UniXNU-j716f --os 17 followed by ./unixnu status --json --os 17 and ./unixnu tree --os 17.",
   "Run ./unixnu build package --os 17, ./unixnu build firmware --os 17 --uefi ../uefi-j716f, and ./unixnu build kernel --os 17.",
-  "For the build-only milestone on macOS, run ./unixnu defconfig j716f_ipados27_buildonly_defconfig -D ../UniXNU-j716f --os 27, then ./unixnu build kernel --os 27 --skip-prelink (or dispatch .github/workflows/j716f-ipados27-buildonly.yml).",
+  "For the 27 kernel foundation stage on macOS, run ./unixnu defconfig j716f_ipados27_defconfig -D ../UniXNU-j716f --os ipados-27 (or j716f_macos27_defconfig --os macos-27), then ./unixnu build kernel -D ../UniXNU-j716f --os <target> --skip-prelink, or dispatch .github/workflows/j716f-27-kernel.yml with both/ipados-27/macos-27.",
 ]
 findings = [
   "Consolidated the split experimental targets into a single official UniXNU Format 2 device repository with clean root-level board.toml, package/, patches/, and scripts/.",
@@ -91,14 +91,14 @@ findings = [
   "Added [kernel.prelink] native Apple USB device+host kext roots with scripts/j716f-emit-prelink.py !bundle.id exclusions (!AppleOnboardSerial, !AppleSMC), enabled usb=1 and aks-sls=3 in default board.toml [payload], added j716f-union-statfs-fsid.patch and j716f-union-root-checkdirs-refcount.patch to patches/xnu/series, and expanded .github/workflows/j716f-ci.yml to 23 C/C++ ASan/UBSan suites (adding Tests 21-23: J716fUsbSmmu, J716fButtonsCore, J716fPowerControl).",
   "Added patches/xnu/j716f-platform-sleep.patch (ArmCpu PR #7 arm64_platform_sleep_hook + IOPMrootDomain sleep-disabled lift for xnu-10063.141.1) to patches/xnu/series and expanded .github/workflows/j716f-ci.yml to 25 C/C++ ASan/UBSan suites (adding Test 24 J716fSleepCore and Test 25 J716fGpuDcvs).",
   "Synced .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU 137740473de6 (AdrenoMetal bfb49d4e), enabled j716f-sensors=2 (landscape-safe 0<->180 + flat default; opt-in j716f-sensors=3 4-way) in board.toml [payload] kernel_args, and expanded .github/workflows/j716f-ci.yml to verify kits/j716f/sensors/* staging and run 27 C/C++ ASan/UBSan suites (adding Test 26 J716fQrtrCoreTest and Test 27 J716fFastRpcExt4Test).",
-  "Added the iPadOS 27.0.1 (24A446) arm64e 16 KiB build-only target without changing the default iPadOS 17 board: configs/j716f_ipados27_buildonly_defconfig resolves xnu-12377.121.6 through the upstream arm64e profile, selects the upstream arch+OS patch series plus device:patches/xnu/ipados27-buildonly-series (upstream sheng-platform-power.patch as the inert XNU_SHENG_PMGR anchor that zzz-boot-progress.patch needs) and generic ArmDTPlatform/ArmCpu/corecrypto/libpthread archives, enables 16 KiB pages with CONFIG_XNU_NATIVE_CS_HASH_CACHE=n, and excludes every J716F 17 archive, embedded component, and prelink input. The manual macOS workflow j716f-ipados27-buildonly.yml runs the native compile/link with --skip-prelink; this is not a bootable J716F target because SM8250-AC lacks FEAT_PAuth and Software PAC is not yet wired in.",
+  "Started the full 27 port (iPadOS 27.0.1 24A446 + macOS 27.3 26C5035r) without changing the default iPadOS 17 board: ported the SW-PAC Tier 2/3 sources (package/swpac/PipaSwPac.cpp, PipaSwPacPatcher.cpp, SwPacBoard.h, SwPacPatcherBoard.h, J716fSwPacSupport.cpp) from UniXNU-pipa-macos27, added scripts/build-j716f-swpac.py using the current XNU IOKit compile record, added the 19-file patches/xnu-12377 SW-PAC set with per-OS series (iPadOS omits macOS-only 04/05/07/08/19 and both omit pipa scheduler/profiler 13/14/22), added socs/sm8250/patches/xnu-12377 (sheng-platform-power + native-smp-secondary), and added j716f-swpac-probe.patch calling j716f_swpac_probe() after IOKitBSDInit(). All patch combinations apply cleanly (iPadOS 27: 123 arch/soc/os/device patches + probe; macOS 27: 198 + probe in the offline git-apply matrix).",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",
 ]
 limits = [
   "Hardware bootimg assembly requires a user-supplied normalized stock DTB (DTB0 + DTBO1) and UNIXNU_UNIQUE_CHIP_ID outside Git.",
-  "The iPadOS 27.0.1 target is build-only: it has no Software PAC, rootfs/storage, display/GPU, payload, boot image, or prelink support and cannot boot on the non-PAC SM8250-AC.",
+  "The 27 kernel foundation is not yet bootable: the J716F iPadOS 17 storage and display/keystore archives are still bound to the 21H461 ABI and 358-slot MobileFramebuffer ABI, so the 27 owner/storage/display/GPU runtime flags, full prelink, Tier 1 rootfs rewriter, Data seed, payload and boot image are the following porting stages.",
 ]
 next_action = [
   "Evaluate splitting socs/sm8250 into a standalone UniXNU-sm8250-common feed, moving runtime addon assembly into [payload.runtime], and promoting opt-in gpu-dcvs=1 / platform-sleep=1 after extended soak.",
@@ -114,12 +114,24 @@ reference = "configs/j716f_defconfig"
 result = "Default Stage 7+ desktop kernel defconfig (with configs/j716f_stage6_defconfig preserving the minimal Stage 6 baseline)"
 [[area.evidence]]
 kind = "source"
-reference = "configs/j716f_ipados27_buildonly_defconfig"
-result = "Independent arm64e xnu-12377 16 KiB build-only kernel defconfig (no J716F 17 archives, prelink, rootfs, payload, or bootimg)"
+reference = "configs/j716f_ipados27_defconfig"
+result = "Full 27 iPadOS kernel foundation defconfig: 4 KiB arm64e, CONFIG_XNU_SW_PAC=y, Tier 2/3 SW-PAC archive, J716F PSCI sleep/idle hooks"
 [[area.evidence]]
 kind = "source"
-reference = ".github/workflows/j716f-ipados27-buildonly.yml"
-result = "Manual macOS runner target that resolves, compiles, links, and audits the native arm64e kernel without prelink"
+reference = "configs/j716f_macos27_defconfig"
+result = "Full 27 macOS kernel foundation defconfig: 4 KiB arm64e, CONFIG_XNU_SW_PAC=y, macOS-only SW-PAC fixes"
+[[area.evidence]]
+kind = "source"
+reference = "package/swpac/PipaSwPac.cpp"
+result = "Tier 3 EL0+EL1 Software PAC & ARMv8.3+/v8.4+ trap emulator ported from UniXNU-pipa-macos27 (same SM8250-AC SoC)"
+[[area.evidence]]
+kind = "source"
+reference = "patches/xnu-12377/macos27-series"
+result = "J716F 27 SW-PAC XNU series (iPadOS/ macOS split; 123/198 effective arch+soc+os+device patches verified with git apply)"
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/j716f-27-kernel.yml"
+result = "macOS 26 runner matrix building both 27 arm64e SW-PAC kernels with resolved-target and Mach-O verification"
 [[area.evidence]]
 kind = "host"
 reference = ".github/workflows/j716f-ci.yml"

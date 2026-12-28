@@ -36,11 +36,12 @@ RamBlock = "build-j716f-storage-active.py"
 GopFramebuffer = "build-j716f-display-keystore.py"
 AppleKeyStoreState = "build-j716f-display-keystore.py"
 
-[kernel.prelink]
+[os_overrides."ipados-17.7.11-21H461".kernel.prelink]
 # Base ipados-17.7.11-21H461 roots plus native USB device stack (AppleUSBXDCI + AppleUSBDeviceMux)
 # and native USB host stack (IOUSBHostFamily + AppleUSBXHCI + Hub/Composite/HID/MassStorage).
 # Host kexts reach AppleOnboardSerial and AppleSMC only via a single OSDynamicCast GOT slot each;
 # j716f-emit-prelink.py mirrors upstream fileset_emit.py !bundle.id exclusion for classic 21H461 prelink.
+# Kept inside the iPadOS 17 override so the 27 profiles use the upstream XnuPrelink profile spec.
 tool = "scripts/j716f-emit-prelink.py"
 roots = [
   "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
@@ -262,31 +263,74 @@ boot_partition_bytes = 100663296
 
 [package.defconfig]
 "ipados-17.7.11-21H461" = "j716f_defconfig"
-"ipados-27.0.1-24A446" = "j716f_ipados27_buildonly_defconfig"
+"ipados-27.0.1-24A446" = "j716f_ipados27_defconfig"
+"macos-27.3-26C5035r" = "j716f_macos27_defconfig"
 
-# iPadOS 27.0.1 / xnu-12377 arm64e 16 KiB build-only target.
-# This selects only the generic arm64e platform archives and does not reuse the
-# iPadOS 17 J716F archives, embedded components, or classic prelink inputs.
+# ============================================================================
+# iPadOS 27.0.1 (24A446, arm64e, xnu-12377.121.6) — full 27 port
+# ============================================================================
+# 27 arm64e uses the official 4 KiB page profile and Software PAC because SM8250-AC
+# (Cortex-A77/A55, ARMv8.2-A) has no FEAT_PAuth. The kernel selects the upstream arch,
+# SM8250 12377 SoC, OS 27 and J716F SW-PAC patch series plus the Tier 2/3 SW-PAC archive.
+# J716F 17 storage/display archives are not yet ported to 24A446; their owner, display and
+# GPU runtime flags stay out of this kernel stage (tracked as the next stages in porting.toml).
 [os_overrides."ipados-27.0.1-24A446"]
-# Removing prelink.tool/roots deliberately makes a run without --skip-prelink fail:
-# the SM8250-AC target has no FEAT_PAuth and no Software PAC layer yet.
 remove = [
   "kernel.embedded_components",
-  "kernel.prelink.tool",
-  "kernel.prelink.roots",
+  "payload.trust_cache_sha256",
 ]
 
 [os_overrides."ipados-27.0.1-24A446".components]
-include = ["ArmDTPlatform", "ArmCpu"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
 
 [os_overrides."ipados-27.0.1-24A446".kernel]
-defconfig = "j716f_ipados27_buildonly_defconfig"
+defconfig = "j716f_ipados27_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
-patch_series = ["arch:patches/xnu/series", "device:patches/xnu/ipados27-buildonly-series", "os:patches/xnu/series"]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu-12377/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/ipados27-series",
+  "device:patches/xnu-12377/j716f-swpac-probe.patch",
+]
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
   "component:ArmCpu",
   "build-libpthread-kernel.py",
+  "build-j716f-swpac.py",
+]
+
+# ============================================================================
+# macOS 27.3 (26C5035r, arm64e, xnu-12377.121.6) — full 27 port
+# ============================================================================
+[os_overrides."macos-27.3-26C5035r"]
+remove = [
+  "kernel.embedded_components",
+  "payload.trust_cache_sha256",
+  "payload.adt.ipad_identity",
+  "adt.buttons",
+]
+
+[os_overrides."macos-27.3-26C5035r".components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
+
+[os_overrides."macos-27.3-26C5035r".kernel]
+defconfig = "j716f_macos27_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/macos.config"]
+patch_series = [
+  "arch:patches/xnu/series",
+  "soc:patches/xnu-12377/series",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/macos27-series",
+  "device:patches/xnu-12377/j716f-swpac-probe.patch",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "build-j716f-swpac.py",
 ]
