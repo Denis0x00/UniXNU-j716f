@@ -1,0 +1,27 @@
+# TB-J716F / SM8250-AC / arm64e / iPadOS 27.0.1 (24A446) / xnu-12377.121.6
+# Host build-only target: a 16 KiB native XNU build using the upstream generic
+# arm64e platform stack. It does not include the J716F iPadOS 17 archives,
+# rootfs/storage, display/GPU, payload, boot image, prelink, or Software PAC.
+#
+# SM8250-AC has no FEAT_PAuth, so this kernel is NOT bootable on TB-J716F.
+# It exists to qualify the 16 KiB xnu-12377 compile/link path before SW-PAC.
+
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_ARM64_16K_PAGES=y
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+CONFIG_XNU_NATIVE_PAN=y
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+
+# Keep the build-only target free of J716F iPadOS 17 runtime archives.
+# CONFIG_XNU_NATIVE_UFS is not set
+# CONFIG_XNU_NATIVE_ADRENO is not set
+# CONFIG_XNU_NATIVE_LEGACY_DISPLAY is not set
+# CONFIG_XNU_NATIVE_MOBILE_DISPLAY is not set

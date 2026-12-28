@@ -262,3 +262,31 @@ boot_partition_bytes = 100663296
 
 [package.defconfig]
 "ipados-17.7.11-21H461" = "j716f_defconfig"
+"ipados-27.0.1-24A446" = "j716f_ipados27_buildonly_defconfig"
+
+# iPadOS 27.0.1 / xnu-12377 arm64e 16 KiB build-only target.
+# This selects only the generic arm64e platform archives and does not reuse the
+# iPadOS 17 J716F archives, embedded components, or classic prelink inputs.
+[os_overrides."ipados-27.0.1-24A446"]
+# Removing prelink.tool/roots deliberately makes a run without --skip-prelink fail:
+# the SM8250-AC target has no FEAT_PAuth and no Software PAC layer yet.
+remove = [
+  "kernel.embedded_components",
+  "kernel.prelink.tool",
+  "kernel.prelink.roots",
+]
+
+[os_overrides."ipados-27.0.1-24A446".components]
+include = ["ArmDTPlatform", "ArmCpu"]
+
+[os_overrides."ipados-27.0.1-24A446".kernel]
+defconfig = "j716f_ipados27_buildonly_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
+patch_series = ["arch:patches/xnu/series", "device:patches/xnu/ipados27-buildonly-series", "os:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+]

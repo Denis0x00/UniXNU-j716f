@@ -1,0 +1,6 @@
+# J716F iPadOS 27.0.1 (24A446) build-only prelude, applied before os:patches/xnu/series.
+# The upstream OS series opens with zzz-boot-progress.patch, whose bsd_init.c hunk is
+# anchored on the XNU_SHENG_PMGR block created by sheng-platform-power.patch.
+# CONFIG_XNU_SHENG_PMGR is not set in j716f_ipados27_buildonly_defconfig, so the block
+# compiles out and adds no SM8550 power dependency.
+arch:../../../patches/xnu/sheng-platform-power.patch

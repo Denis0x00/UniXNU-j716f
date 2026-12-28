@@ -193,6 +193,68 @@ jobs:
           TREE7="out/j716f/ipados-17.7.11-21H461/j716f_stage7/tree"
           test -f "$TREE7/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
 
+          # Independent iPadOS 27.0.1 arm64e 16 KiB build-only target
+          ./unixnu defconfig j716f_ipados27_buildonly_defconfig -D "$DEVICE" --os 27
+          ./unixnu status --json --os 27 > "$RUNNER_TEMP/status-ipados27.json"
+          python3 - "$RUNNER_TEMP/status-ipados27.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          status = json.loads(Path(sys.argv[1]).read_text())
+          assert Path(status["profiles"]["arch"]).name == "arm64e"
+          assert Path(status["profiles"]["os"]).name == "ipados-27.0.1-24A446"
+          assert status["configuration"] == "j716f_ipados27_buildonly_defconfig"
+          modules = {(module["kind"], module["name"]): module for module in status["modules"]}
+          assert modules[("refer", "xnu")]["pin"] == "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
+          assert modules[("refer", "libpthread")]["pin"] == "1f4f5265b319111142f1bf3a27d4484ef5a98314"
+          board = status["board"]
+          assert board["os"]["xnu_version"] == "12377.121.6"
+          assert board["components"]["include"] == ["ArmDTPlatform", "ArmCpu"]
+          kernel = board["kernel"]
+          assert kernel["patch_series"] == [
+              "arch:patches/xnu/series",
+              "device:patches/xnu/ipados27-buildonly-series",
+              "os:patches/xnu/series",
+          ]
+          assert kernel["archives"] == [
+              "build-corecrypto-14.py",
+              "build-corecrypto-14.py --namespace",
+              "component:ArmDTPlatform",
+              "component:ArmCpu",
+              "build-libpthread-kernel.py",
+          ]
+          assert "embedded_components" not in kernel
+          prelink = kernel["prelink"]
+          assert prelink["kernel"] == (
+              "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/"
+              "mach.development.bcm2837.unstripped.noctf"
+          )
+          assert "tool" not in prelink and "roots" not in prelink
+          config = Path(status["config_path"]).read_text().splitlines()
+          for line in (
+              "CONFIG_XNU_BUILD_ARCHIVES=y",
+              "CONFIG_XNU_ARM64_16K_PAGES=y",
+              "CONFIG_XNU_NATIVE_CS_HASH_CACHE=n",
+              'CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
+              "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
+          ):
+              assert line in config, f"missing {line}"
+          patch_names = [Path(path).name for path in status["patch_order"]]
+          assert "sheng-platform-power.patch" in patch_names
+          assert "arm64-bcm2837-16k-option.patch" in patch_names
+          assert "darwin26-syscalls.patch" in patch_names
+          assert "j716f-platform-sleep.patch" not in patch_names
+          assert "j716f-staged-apps-union.patch" not in patch_names
+          assert all("/socs/sm8250/patches/xnu/" not in path.replace("\\", "/")
+                     for path in status["patch_order"])
+          print(
+              f"Verified iPadOS 27 16K build-only target: {len(patch_names)} "
+              "patches (upstream arch/OS plus the inert sheng-platform-power anchor), "
+              "no J716F 17 patches"
+          )
+          PY
+
       - name: Verify board.toml bootimg v0 / payload cmdline and package.sh --check on unmodified UniXNU
         run: |
           set -euo pipefail

@@ -1,0 +1,173 @@
+name: J716F iPadOS 27 16K build-only
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-kernel:
+    name: Build arm64e 16 KiB xnu-12377 native kernel
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+      GITHUB_TOKEN: ${{ github.token }}
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+
+    steps:
+      - name: Checkout J716F device repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Checkout upstream UniXNU
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          path: unixnu
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select Xcode 26
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            xcode="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            latest="$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$latest" ] && [ -d "$latest/Contents/Developer" ]; then
+              xcode="$latest/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              xcode="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$xcode" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$xcode" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode" xcodebuild -version
+          DEVELOPER_DIR="$xcode" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install kernel host tools
+        run: |
+          brew install llvm lld cmake ninja
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          for tool in git make clang cmake ninja xcodebuild; do
+            command -v "$tool" || { echo "missing $tool" >&2; exit 1; }
+          done
+
+      - name: Resolve and verify 16 KiB build-only target
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig j716f_ipados27_buildonly_defconfig -D "$UNIXNU_DEVICE" --os 27
+          ./unixnu status --json --os 27 > "$RUNNER_TEMP/status.json"
+          python3 - "$RUNNER_TEMP/status.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          status = json.loads(Path(sys.argv[1]).read_text())
+          assert Path(status["profiles"]["arch"]).name == "arm64e"
+          assert Path(status["profiles"]["os"]).name == "ipados-27.0.1-24A446"
+          assert status["configuration"] == "j716f_ipados27_buildonly_defconfig"
+          modules = {(module["kind"], module["name"]): module for module in status["modules"]}
+          assert modules[("refer", "xnu")]["pin"] == "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
+          assert modules[("refer", "libpthread")]["pin"] == "1f4f5265b319111142f1bf3a27d4484ef5a98314"
+          board = status["board"]
+          assert board["os"]["xnu_version"] == "12377.121.6"
+          assert board["components"]["include"] == ["ArmDTPlatform", "ArmCpu"]
+          kernel = board["kernel"]
+          assert kernel["patch_series"] == [
+              "arch:patches/xnu/series",
+              "device:patches/xnu/ipados27-buildonly-series",
+              "os:patches/xnu/series",
+          ]
+          assert kernel["archives"] == [
+              "build-corecrypto-14.py",
+              "build-corecrypto-14.py --namespace",
+              "component:ArmDTPlatform",
+              "component:ArmCpu",
+              "build-libpthread-kernel.py",
+          ]
+          assert "embedded_components" not in kernel
+          prelink = kernel["prelink"]
+          assert prelink["kernel"] == (
+              "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/"
+              "mach.development.bcm2837.unstripped.noctf"
+          )
+          assert "tool" not in prelink and "roots" not in prelink
+          config = Path(status["config_path"]).read_text().splitlines()
+          for line in (
+              "CONFIG_XNU_BUILD_ARCHIVES=y",
+              "CONFIG_XNU_ARM64_16K_PAGES=y",
+              "CONFIG_XNU_NATIVE_CS_HASH_CACHE=n",
+              'CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
+              "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
+          ):
+              assert line in config, f"missing {line}"
+          patch_names = [Path(path).name for path in status["patch_order"]]
+          assert "sheng-platform-power.patch" in patch_names
+          assert "arm64-bcm2837-16k-option.patch" in patch_names
+          assert "darwin26-syscalls.patch" in patch_names
+          assert "j716f-platform-sleep.patch" not in patch_names
+          assert "j716f-staged-apps-union.patch" not in patch_names
+          assert all("/socs/sm8250/patches/xnu/" not in path.replace("\\", "/")
+                     for path in status["patch_order"])
+          print(
+              f"Verified iPadOS 27 16K build-only target: {len(patch_names)} "
+              "patches (upstream arch/OS plus the inert sheng-platform-power anchor), "
+              "no J716F 17 patches"
+          )
+          PY
+
+      - name: Build native kernel without prelink
+        working-directory: unixnu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu build kernel -D "$UNIXNU_DEVICE" --os 27 --skip-prelink
+          python3 - <<'PY'
+          import json
+          import struct
+          from pathlib import Path
+
+          kernel = Path(
+              "out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/"
+              "kernel/kernel.macho"
+          )
+          data = kernel.read_bytes()
+          magic, cputype, _, filetype = struct.unpack_from("<IIII", data)
+          assert magic == 0xFEEDFACF, f"unexpected Mach-O magic: {magic:#x}"
+          assert cputype == 0x0100000C, f"unexpected cputype: {cputype:#x}"
+          assert filetype == 2, f"unexpected Mach-O filetype: {filetype}"
+          record = json.loads(kernel.with_suffix(".json").read_text())
+          assert record["prelink_skipped"] is True
+          assert record["kernelcache_kexts_added"] is False
+          print(
+              f"Verified native ARM64 MH_EXECUTE: {len(data)} bytes, "
+              f"sha256={record['candidate_sha256']}"
+          )
+          PY
+
+      - name: Upload kernel and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: j716f-ipados27-buildonly
+          if-no-files-found: warn
+          retention-days: 7
+          path: |
+            unixnu/out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/kernel/kernel.macho
+            unixnu/out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/kernel/kernel.json
+            unixnu/out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/logs/*.log

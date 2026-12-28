@@ -189,6 +189,35 @@ cd UniXNU
 ./unixnu build kernel
 ```
 
+### iPadOS 27 16K build-only target
+
+On a macOS host with an Xcode 26 toolchain, the J716F repository also carries an
+independent `arm64e` 16 KiB compile/link target for iPadOS 27.0.1 (`24A446`,
+`xnu-12377.121.6`). It needs no IPSW, kernelcache, rootfs, payload, or UEFI
+firmware:
+
+```bash
+./unixnu defconfig j716f_ipados27_buildonly_defconfig -D ../UniXNU-j716f --os 27
+./unixnu status --json --os 27
+./unixnu build kernel --os 27 --skip-prelink
+```
+
+This target selects only the upstream `arm64e` platform archives
+(`ArmDTPlatform`, `ArmCpu`, corecrypto, and libpthread), uses the upstream
+`arch:patches/xnu/series` plus `os:patches/xnu/series`, with the device-local
+`patches/xnu/ipados27-buildonly-series` prelude applying upstream
+`sheng-platform-power.patch` as the `XNU_SHENG_PMGR` anchor that the upstream
+`zzz-boot-progress.patch` expects (`CONFIG_XNU_SHENG_PMGR` is unset, so the block
+compiles out). It deliberately excludes all J716F iPadOS 17 archives, embedded
+components, and prelink inputs. The output
+is a native `MH_EXECUTE` at
+`out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/kernel/kernel.macho`.
+The manual workflow `.github/workflows/j716f-ipados27-buildonly.yml` runs the
+same build on a macOS runner.
+
+This is a build-only milestone, not a bootable port: SM8250-AC has no hardware
+`FEAT_PAuth`, and the Software PAC layer is not implemented in this target yet.
+
 To assemble a full-featured `payload.img` and `boot.img` directly with official
 unmodified `./unixnu` (no wrapper script or extra environment variables needed),
 place optional local firmware/archives under `package/firmware/` (see
