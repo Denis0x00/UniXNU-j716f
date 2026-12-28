@@ -16,6 +16,8 @@ paths = [
   "unixnu.lock",
   "configs/**",
   "patches/**",
+  "package/swpac/**",
+  "scripts/build-j716f-swpac.py",
   "socs/sm8250/soc.toml",
   "socs/sm8250/configs/**",
   "socs/sm8250/patches/**",
@@ -207,6 +209,7 @@ findings = [
   "Hardware-verified 8-core SMP + Edge scheduler + SM8250-AC EPSS CPUfreq boot_b image (e04afbfd..., log 894661e1...): cut early launchd boot time ~2.3x (sysstatuscheck 3.10B -> 1.37B ticks) and delivered responsive interactive SpringBoard desktop with wallpaper.",
   "Aligned socs/sm8250/dts/sm8250.dtsi with upstream sm8550.dtsi by keeping the system-register ARM generic timer unexported (status = disabled, no unixnu,adt-name), eliminating the FindPHandle / AAPL,phandle core patch dependency and hardware-verified on live TB-J716F.",
   "Hardware-verified SM8250 GICv3 IPI delivery over live COM9 (smp + smp.sgi): GICD_TYPER=0x7b041d implements 960 interrupt lines (INTID 0..959), so inherited armcpu-spi-ipi=1 (SPI 1008..1015) delivered 0/16258 IPIs, whereas native GICv3 SGI 0 (ICC_SGI1R_EL1) passed armcpu_sgi_selfprobe (grp1=0x1, dt=1/1 tick). Removed armcpu-spi-ipi=1 from board.toml and pack-j716f-gpu-addon.py and hardware-verified >1.50M native SGI 0 IPIs delivered across all 8 cores (sent=1516865 taken=1503296, 0 fails).",
+  "Ported the SoC 12377 series (socs/sm8250/patches/xnu-12377: sheng-platform-power.patch + native-smp-secondary.patch) for the 27 arm64e SW-PAC kernels. Together with the pipa-derived XNU 15/18 patches this supplies arm64_platform_sleep_hook, arm64_platform_idle_enter_hook and arm64_platform_idle_resume_hook that the shared ArmCpu driver requires; both 27 profiles apply the arch+SoC+OS+device series cleanly in the offline git-apply matrix.",
 ]
 completion = [
   "All 8 Kryo 585 cores (4E + 4P) and Edge cluster scheduling boot stably into iPadOS 17.7.11 desktop.",
@@ -227,6 +230,14 @@ reference = "socs/sm8250/dts/sm8250.dtsi"
 revision = "d57aa9209ac1263f81ffde0d1622e0c614daa459"
 command = "boot_b (sha256 e04afbfd) with smp=1 armcpu-spi-ipi=1 armcpu-self-ipi=1 armcpu-edge=1 cpufreq=4"
 result = "All 8 Kryo 585 cores (4E + 4P) and Edge scheduler verified on TB-J716F hardware (~2.26x faster boot into SpringBoard desktop)"
+[[area.evidence]]
+kind = "source"
+reference = "socs/sm8250/patches/xnu-12377/series"
+result = "SM8250 xnu-12377 SoC series: sheng-platform-power.patch (XNU_SHENG_PMGR anchor) + native-smp-secondary.patch for 27 arm64e kernels"
+[[area.evidence]]
+kind = "source"
+reference = "patches/xnu-12377/15-pipa-platform-sleep.patch"
+result = "Defines arm64_platform_sleep_hook and CPU sleep disable lift required by ArmCpu on the 27 SW-PAC kernels"
 
 [[area]]
 id = "memory"
