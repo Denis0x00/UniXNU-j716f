@@ -212,8 +212,10 @@ compiles out). It deliberately excludes all J716F iPadOS 17 archives, embedded
 components, and prelink inputs. The output
 is a native `MH_EXECUTE` at
 `out/j716f/ipados-27.0.1-24A446/j716f_ipados27_buildonly/kernel/kernel.macho`.
-The manual workflow `.github/workflows/j716f-ipados27-buildonly.yml` runs the
-same build on a macOS runner.
+The workflow `.github/workflows/j716f-ipados27-buildonly.yml` runs the same
+build on a macOS runner (manual `workflow_dispatch`, plus a `push` trigger on
+`main` limited to the workflow, the 27 defconfig, and the build-only anchor
+series).
 
 This is a build-only milestone, not a bootable port: SM8250-AC has no hardware
 `FEAT_PAuth`, and the Software PAC layer is not implemented in this target yet.

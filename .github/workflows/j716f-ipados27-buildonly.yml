@@ -2,6 +2,12 @@ name: J716F iPadOS 27 16K build-only
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/j716f-ipados27-buildonly.yml
+      - configs/j716f_ipados27_buildonly_defconfig
+      - patches/xnu/ipados27-buildonly-series
 
 permissions:
   contents: read
