@@ -204,7 +204,8 @@ targets therefore enable `CONFIG_XNU_SW_PAC=y` (`HAS_SW_PAC`) and apply the
 three-tier Software PAC layer ported from `UniXNU-pipa-macos27` (same
 SM8250-AC SoC):
 
-- Tier 1 (host): `scripts/rewrite-arm64e-pac.py` + rootfs rewriter (rootfs stage).
+- Tier 1 (host): `scripts/rewrite-arm64e-pac.py` + `scripts/prepare-arm64e-rootfs.py`
+  (ported with their unit tests; running them on the 27 rootfs is the post-link stage).
 - Tier 2 (kernel): `package/swpac/PipaSwPacPatcher.cpp` trap-once in-place
   rewriter, `sw-pac-rewrite=1`, built by `scripts/build-j716f-swpac.py`.
 - Tier 3 (kernel): `package/swpac/PipaSwPac.cpp` EL0+EL1 synchronous-trap

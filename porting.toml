@@ -18,6 +18,10 @@ paths = [
   "patches/**",
   "package/swpac/**",
   "scripts/build-j716f-swpac.py",
+  "scripts/rewrite-arm64e-pac.py",
+  "scripts/prepare-arm64e-rootfs.py",
+  "scripts/test-rewrite-arm64e-pac.py",
+  "scripts/test-prepare-arm64e-rootfs.py",
   "socs/sm8250/soc.toml",
   "socs/sm8250/configs/**",
   "socs/sm8250/patches/**",
@@ -95,6 +99,7 @@ findings = [
   "Synced .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU 137740473de6 (AdrenoMetal bfb49d4e), enabled j716f-sensors=2 (landscape-safe 0<->180 + flat default; opt-in j716f-sensors=3 4-way) in board.toml [payload] kernel_args, and expanded .github/workflows/j716f-ci.yml to verify kits/j716f/sensors/* staging and run 27 C/C++ ASan/UBSan suites (adding Test 26 J716fQrtrCoreTest and Test 27 J716fFastRpcExt4Test).",
   "Started the full 27 port (iPadOS 27.0.1 24A446 + macOS 27.3 26C5035r) without changing the default iPadOS 17 board: ported the SW-PAC Tier 2/3 sources (package/swpac/PipaSwPac.cpp, PipaSwPacPatcher.cpp, SwPacBoard.h, SwPacPatcherBoard.h, J716fSwPacSupport.cpp) from UniXNU-pipa-macos27, added scripts/build-j716f-swpac.py using the current XNU IOKit compile record, added the 19-file patches/xnu-12377 SW-PAC set with per-OS series (iPadOS omits macOS-only 04/05/07/08/19 and both omit pipa scheduler/profiler 13/14/22), added socs/sm8250/patches/xnu-12377 (sheng-platform-power + native-smp-secondary), and added j716f-swpac-probe.patch calling j716f_swpac_probe() after IOKitBSDInit(). All patch combinations apply cleanly (iPadOS 27: 123 arch/soc/os/device patches + probe; macOS 27: 198 + probe in the offline git-apply matrix).",
   "Advanced the 27 kernels to the J716F storage stage: the SW-PAC probe patch now inserts directly after IOKitBSDInit() so j716f-storage-init.patch keeps applying; device:patches/xnu-12377/j716f-27-storage-series adds the J716F storage bring-up, incremental-link dependency and storage power probe; both 27 defconfigs enable CONFIG_XNU_SOURCE_STORAGE, NativeRamBlock and the upstream owner/root/cache/Data chain with the profile SystemOS UUIDs; build-j716f-storage-active.py accepts arm64e/27.0 compile records; and only RamBlock is mapped as an embedded component for 27 (the 17 display/keystore mapping stays scoped to the 17 override). Offline git-apply matrix now passes 127 patches for iPadOS 27 and 202 for macOS 27.",
+  "Ported the Tier 1 offline SW-PAC host tools from UniXNU-pipa-macos27 (same BSD-2-Clause-Patent sources): scripts/rewrite-arm64e-pac.py (ARM64e PAC/LRCPC/PSTATE static Mach-O rewriter) and scripts/prepare-arm64e-rootfs.py (IPSW/rootfs/prelink/dyld_shared_cache batch pipeline) with their two unit-test files. The rewriter test suite passes 15/15 locally on Windows; both suites run in j716f-ci.yml on ubuntu-latest (the rootfs pipeline test needs POSIX symlinks). Rootfs rewriting itself is the next stage after the 27 kernel link.",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",
@@ -135,6 +140,18 @@ result = "J716F 27 SW-PAC XNU series (iPadOS/ macOS split; 123/198 effective arc
 kind = "source"
 reference = ".github/workflows/j716f-27-kernel.yml"
 result = "macOS 26 runner matrix building both 27 arm64e SW-PAC kernels with resolved-target and Mach-O verification"
+[[area.evidence]]
+kind = "source"
+reference = "scripts/rewrite-arm64e-pac.py"
+result = "Tier 1 static ARM64e PAC/ARMv8.3+ Mach-O and dyld shared-cache rewriter ported from UniXNU-pipa-macos27"
+[[area.evidence]]
+kind = "source"
+reference = "scripts/prepare-arm64e-rootfs.py"
+result = "Tier 1 IPSW/rootfs/prelink batch rewrite pipeline ported from UniXNU-pipa-macos27"
+[[area.evidence]]
+kind = "source"
+reference = "scripts/test-rewrite-arm64e-pac.py"
+result = "Tier 1 rewriter unit tests (15/15 passed with Python 3.14 on Windows)"
 [[area.evidence]]
 kind = "host"
 reference = ".github/workflows/j716f-ci.yml"

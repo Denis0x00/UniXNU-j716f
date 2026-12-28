@@ -91,6 +91,8 @@ jobs:
               ast.parse(py.read_text(encoding='utf-8'), filename=str(py))
           print('Python syntax checks passed')
           PY
+          python3 device/scripts/test-rewrite-arm64e-pac.py
+          python3 device/scripts/test-prepare-arm64e-rootfs.py
           PYTHONPATH="$PWD/device/scripts/ci" python3 -m unittest discover -s device/scripts/ci -p 'test_*.py' -v
 
       - name: Validate UniXNU Format 2 CLI (defconfig, status, tree)
