@@ -35,8 +35,12 @@ EXTRA_FLAGS = [
     "-Wno-c99-designator",
     "-Wno-reorder-init-list",
     "-Wno-deprecated-enum-enum-conversion",
+    "-Wno-deprecated-anon-enum-enum-conversion",
+    "-Wno-deprecated-volatile",
     "-Wno-unnecessary-virtual-specifier",
     "-Wno-missing-designated-field-initializers",
+    "-Wno-unknown-warning-option",
+    "-Wno-unused-but-set-global",
 ]
 
 
@@ -84,6 +88,9 @@ def command_for(record: dict, source: Path, output: Path) -> list[str]:
         raise SystemExit(f"compile record input {record['file']} not found in arguments")
     command.extend(EXTRA_FLAGS)
     command.extend(["-I", str(source.parent)])
+    osfmk = ROOT / ".cache/xnu-work/osfmk"
+    if osfmk.is_dir():
+        command.extend(["-I", str(osfmk)])
     return command
 
 

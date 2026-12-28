@@ -94,17 +94,18 @@ findings = [
   "Added patches/xnu/j716f-platform-sleep.patch (ArmCpu PR #7 arm64_platform_sleep_hook + IOPMrootDomain sleep-disabled lift for xnu-10063.141.1) to patches/xnu/series and expanded .github/workflows/j716f-ci.yml to 25 C/C++ ASan/UBSan suites (adding Test 24 J716fSleepCore and Test 25 J716fGpuDcvs).",
   "Synced .github/workflows/j716f-gpu-addon.yml pin to upstream UniXNU 137740473de6 (AdrenoMetal bfb49d4e), enabled j716f-sensors=2 (landscape-safe 0<->180 + flat default; opt-in j716f-sensors=3 4-way) in board.toml [payload] kernel_args, and expanded .github/workflows/j716f-ci.yml to verify kits/j716f/sensors/* staging and run 27 C/C++ ASan/UBSan suites (adding Test 26 J716fQrtrCoreTest and Test 27 J716fFastRpcExt4Test).",
   "Started the full 27 port (iPadOS 27.0.1 24A446 + macOS 27.3 26C5035r) without changing the default iPadOS 17 board: ported the SW-PAC Tier 2/3 sources (package/swpac/PipaSwPac.cpp, PipaSwPacPatcher.cpp, SwPacBoard.h, SwPacPatcherBoard.h, J716fSwPacSupport.cpp) from UniXNU-pipa-macos27, added scripts/build-j716f-swpac.py using the current XNU IOKit compile record, added the 19-file patches/xnu-12377 SW-PAC set with per-OS series (iPadOS omits macOS-only 04/05/07/08/19 and both omit pipa scheduler/profiler 13/14/22), added socs/sm8250/patches/xnu-12377 (sheng-platform-power + native-smp-secondary), and added j716f-swpac-probe.patch calling j716f_swpac_probe() after IOKitBSDInit(). All patch combinations apply cleanly (iPadOS 27: 123 arch/soc/os/device patches + probe; macOS 27: 198 + probe in the offline git-apply matrix).",
+  "Advanced the 27 kernels to the J716F storage stage: the SW-PAC probe patch now inserts directly after IOKitBSDInit() so j716f-storage-init.patch keeps applying; device:patches/xnu-12377/j716f-27-storage-series adds the J716F storage bring-up, incremental-link dependency and storage power probe; both 27 defconfigs enable CONFIG_XNU_SOURCE_STORAGE, NativeRamBlock and the upstream owner/root/cache/Data chain with the profile SystemOS UUIDs; build-j716f-storage-active.py accepts arm64e/27.0 compile records; and only RamBlock is mapped as an embedded component for 27 (the 17 display/keystore mapping stays scoped to the 17 override). Offline git-apply matrix now passes 127 patches for iPadOS 27 and 202 for macOS 27.",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",
 ]
 limits = [
   "Hardware bootimg assembly requires a user-supplied normalized stock DTB (DTB0 + DTBO1) and UNIXNU_UNIQUE_CHIP_ID outside Git.",
-  "The 27 kernel foundation is not yet bootable: the J716F iPadOS 17 storage and display/keystore archives are still bound to the 21H461 ABI and 358-slot MobileFramebuffer ABI, so the 27 owner/storage/display/GPU runtime flags, full prelink, Tier 1 rootfs rewriter, Data seed, payload and boot image are the following porting stages.",
+  "The 27 port is not yet bootable: the J716F display/keystore archive (GopFramebuffer + AppleKeyStoreState + board probes) is still bound to the 21H461 358-slot MobileFramebuffer ABI, and the 27 storage archive has only passed offline compile-record selection so far; the full prelink, Tier 1 rootfs rewriter, Data seed, payload and boot image remain following stages.",
 ]
 next_action = [
   "Evaluate splitting socs/sm8250 into a standalone UniXNU-sm8250-common feed, moving runtime addon assembly into [payload.runtime], and promoting opt-in gpu-dcvs=1 / platform-sleep=1 after extended soak.",
-  "Run the macOS iPadOS 27 16K build-only workflow to complete the real xnu-12377 compile/link, then port the pipa Software PAC architecture only after that baseline is reproducible.",
+  "Complete the GitHub macOS 26 compile/link of both 27 SW-PAC kernels (retry .github/workflows/j716f-27-kernel.yml when hosted macOS runner capacity is available), then port the 24A446/26C5035r display/keystore archive and run the full prelink/rootfs/payload stages.",
 ]
 [[area.evidence]]
 kind = "source"
@@ -327,6 +328,7 @@ findings = [
   "Added patches/xnu/j716f-staged-apps-union.patch (owner-staged-apps=1 read-only bindfs union of sealed OS /private/var/staged_system_apps onto /Applications before Data mounts over /private/var, bindfs_vget for LaunchServices file-ID resolution, and dynamic native_ls_store_drop container scan) and updated pack-j716f-gpu-addon.py to emit data-persist=2 and owner-staged-apps=1 while keeping ephemeral-storage=1 by default (opt-in --persistent-adt) so iPadOS 17 datamigrator does not stall without SEP.",
   "Hardware-verified 25 GiB persistent UFS Data (official macOS diskutil-verified data-21H461.dbr, 6,553,600 APFS blocks, first_lba=23877426) + 8-slot UFS + GIC SPI 265 IRQ + owner-staged-apps=1 across fresh init and clean reboot resume into SpringBoard desktop + WidgetRenderer/FitnessWidget on live TB-J716F: reboot resume verified DATA state=2 hdr=0 gpt=0/0 wb=1 first_lba=23877426 present=87324 err=0, UFS slots=8/8 waits=952 irq=1(236172/13330) rd=252515/1048975b wr=1761/8220b sync=116 max=16800us err=0/0 quar=0, APPS union=5/0 ls=13, BACKLIGHT lvl=1024, DPU_DIRECT flips=14 map_err=0, and full-duplex Audio HAL loads=1 alongside GPU, Wi-Fi, and BT.",
   "Exported read-only j716f_ufs_read_lun0() in package/storage/r41/R41Entry.cpp for SLPI read-only ext4 persist/vendor sensor registry and calibration loading (zero UFS writes), and kept com.apple.locationd enabled under lite=1 when j716f-sensors>=2 so CoreMotion CLOrientationNotifier drives screen auto-rotation.",
+  "Relaxed scripts/build-j716f-storage-active.py from arm64/17.0 to arm64 or arm64e with a 17.0 or 27.0 deployment target so the same storage/RamBlock archive builder replays the 24A446/26C5035r arm64e compile records; both 27 defconfigs now request the archive plus the owner chain, and both 27 patch series apply j716f-27-storage-series cleanly (127/202 patches). Runtime qualification of the 27 storage build is still pending CI/hardware.",
 ]
 completion = [
   "XNU mounts APFS root volume via IOBlockStorageDevice and runs upstream ShengUfs-converged 8-slot + GIC SPI 265 IRQ storage with 25 GiB persistent UFS Data (data-persist=2) and full built-in apps union (owner-staged-apps=1).",
@@ -353,6 +355,14 @@ result = "Host ASan/UBSan Test 14 verifying immutable UFS write-window guard, WR
 kind = "source"
 reference = "socs/sm8250/kits/Sm8250Platform/tests/Sm8250UfsPipeline.cpp"
 result = "End-to-end host integration test for SM8250 UFS handoff, HCI, and SMMU owner"
+[[area.evidence]]
+kind = "source"
+reference = "patches/xnu-12377/j716f-27-storage-series"
+result = "J716F 27 storage bring-up XNU series (storage-init + incremental-link dependency + storage power probe) layered after the SW-PAC series"
+[[area.evidence]]
+kind = "source"
+reference = "scripts/build-j716f-storage-active.py"
+result = "Storage/RamBlock/owner archive builder now accepts arm64e/27.0 compile records for the 27 kernels"
 [[area.evidence]]
 kind = "device"
 reference = "package/storage/r41/R41Entry.cpp"

@@ -265,8 +265,8 @@ def compile_late_init(record, source: Path, out_dir: Path, include_dirs, allow_w
 
 
 def main():
-    if ARCH != 'arm64' or IOS_VERSION != '17.0':
-        raise ValueError('Requires ordinary arm64 / iOS 17.0')
+    if ARCH not in ('arm64', 'arm64e') or IOS_VERSION not in ('17.0', '27.0'):
+        raise ValueError('Requires arm64/arm64e with iOS 17.0 or 27.0 deployment target')
     device = Path(os.environ['UNIXNU_DEVICE']).resolve()
     board = tomllib.loads((device / 'board.toml').read_text(encoding='utf-8'))
     if board.get('board', {}).get('name') != 'j716f':

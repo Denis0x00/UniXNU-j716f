@@ -31,7 +31,7 @@ archives = [
   "build-j716f-display-keystore.py",
 ]
 
-[kernel.embedded_components]
+[os_overrides."ipados-17.7.11-21H461".kernel.embedded_components]
 RamBlock = "build-j716f-storage-active.py"
 GopFramebuffer = "build-j716f-display-keystore.py"
 AppleKeyStoreState = "build-j716f-display-keystore.py"
@@ -276,12 +276,11 @@ boot_partition_bytes = 100663296
 # GPU runtime flags stay out of this kernel stage (tracked as the next stages in porting.toml).
 [os_overrides."ipados-27.0.1-24A446"]
 remove = [
-  "kernel.embedded_components",
   "payload.trust_cache_sha256",
 ]
 
 [os_overrides."ipados-27.0.1-24A446".components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
+include = ["ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink"]
 
 [os_overrides."ipados-27.0.1-24A446".kernel]
 defconfig = "j716f_ipados27_defconfig"
@@ -291,6 +290,7 @@ patch_series = [
   "soc:patches/xnu-12377/series",
   "os:patches/xnu/series",
   "device:patches/xnu-12377/ipados27-series",
+  "device:patches/xnu-12377/j716f-27-storage-series",
 ]
 archives = [
   "build-corecrypto-14.py",
@@ -299,21 +299,24 @@ archives = [
   "component:ArmCpu",
   "build-libpthread-kernel.py",
   "build-j716f-swpac.py",
+  "build-j716f-storage-active.py",
 ]
+
+[os_overrides."ipados-27.0.1-24A446".kernel.embedded_components]
+RamBlock = "build-j716f-storage-active.py"
 
 # ============================================================================
 # macOS 27.3 (26C5035r, arm64e, xnu-12377.121.6) — full 27 port
 # ============================================================================
 [os_overrides."macos-27.3-26C5035r"]
 remove = [
-  "kernel.embedded_components",
   "payload.trust_cache_sha256",
   "payload.adt.ipad_identity",
   "adt.buttons",
 ]
 
 [os_overrides."macos-27.3-26C5035r".components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
+include = ["ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink"]
 
 [os_overrides."macos-27.3-26C5035r".kernel]
 defconfig = "j716f_macos27_defconfig"
@@ -323,6 +326,7 @@ patch_series = [
   "soc:patches/xnu-12377/series",
   "os:patches/xnu/series",
   "device:patches/xnu-12377/macos27-series",
+  "device:patches/xnu-12377/j716f-27-storage-series",
 ]
 archives = [
   "build-corecrypto-14.py",
@@ -331,4 +335,8 @@ archives = [
   "component:ArmCpu",
   "build-libpthread-kernel.py",
   "build-j716f-swpac.py",
+  "build-j716f-storage-active.py",
 ]
+
+[os_overrides."macos-27.3-26C5035r".kernel.embedded_components]
+RamBlock = "build-j716f-storage-active.py"

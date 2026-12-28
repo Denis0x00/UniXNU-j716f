@@ -1,0 +1,7 @@
+# J716F 27 storage bring-up patches (apply after the 27 SW-PAC series and its probe patch).
+# Upstream 27 already carries the generic union/staged-apps/owner logic, so only the
+# J716F storage bring-up, its incremental-link dependency and the storage power probe
+# from the iPadOS 17 board series are selected.
+../xnu/j716f-storage-init.patch
+../xnu/j716f-storage-dependency.patch
+../xnu/j716f-power-probe-call.patch

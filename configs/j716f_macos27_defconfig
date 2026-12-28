@@ -5,7 +5,8 @@
 # patches/xnu-12377/macos27-series (4K/512 GiB user VA, GPU bundle open CS,
 # decmpfs verify, bluetoothd H4 PAC guard, lockdown state visibility).
 # 27 arm64e uses 4 KiB pages and CONFIG_XNU_SW_PAC=y on the non-PAC SM8250-AC.
-# Board storage/display/GPU archives are ported in the following stages.
+# The J716F 17 storage archive is rebuilt against the 26C5035r arm64e compile
+# records with the upstream 27 owner chain; display/GPU archives follow.
 
 CONFIG_XNU_BUILD_ARCHIVES=y
 CONFIG_XNU_SOURCE_CORECRYPTO14=y
@@ -28,8 +29,19 @@ CONFIG_XNU_ARMVIRT_PLATFORM=n
 CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
 CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
 CONFIG_XNU_NATIVE_ADRENO=n
-CONFIG_XNU_SOURCE_STORAGE=n
-CONFIG_XNU_NATIVE_RAM_BLOCK=n
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+# SystemOS cryptex APFS volume UUID from profiles/os/macos-27.3-26C5035r/profile.toml.
+CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="6678E466-2F88-4C56-9408-DC7361BAA0BA"
+# Replaced with the local Data seed volume UUID by the runtime stage.
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="00000000-0000-0000-0000-000000000000"
 CONFIG_XNU_VERIFIED_ROOT_PROBE=n
 
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-swpac/libJ716fSwPac.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-swpac/libJ716fSwPac.a -Wl,-force_load,{tree}/build/j716f-storage-active/libJ716fStorageBringup.a"

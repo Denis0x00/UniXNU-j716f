@@ -214,14 +214,16 @@ SM8250-AC SoC):
 The XNU series is layered in the official order: `arch:patches/xnu/series`,
 `soc:patches/xnu-12377/series` (SM8250 `sheng-platform-power` +
 `native-smp-secondary`), `os:patches/xnu/series`, then
-`device:patches/xnu-12377/{ipados27,macos27}-series` and the J716F
-`j716f-swpac-probe.patch` (calls `j716f_swpac_probe()` after
-`IOKitBSDInit()`). The iPadOS series omits the macOS-only SW-PAC patches
+`device:patches/xnu-12377/{ipados27,macos27}-series` (ending with the J716F
+`j716f-swpac-probe.patch`, which calls `j716f_swpac_probe()` after
+`IOKitBSDInit()`) and `device:patches/xnu-12377/j716f-27-storage-series`
+(J716F storage bring-up, its incremental-link dependency and storage power
+probe). The iPadOS series omits the macOS-only SW-PAC patches
 (04/05/07/08/19, which depend on macOS 27 OS patches); the macOS series includes
 all of them. pipa-specific scheduler/profiler patches (13/14/22) are not
 selected.
 
-Current stage (kernel foundation):
+Current stage (kernel foundation + J716F storage archive):
 
 ```bash
 ./unixnu defconfig j716f_ipados27_defconfig -D ../UniXNU-j716f --os ipados-27
@@ -233,17 +235,23 @@ Current stage (kernel foundation):
 
 The workflow `.github/workflows/j716f-27-kernel.yml` runs both targets on
 `macos-26` (manual `workflow_dispatch` with `both`/`ipados-27`/`macos-27`, plus
-path-limited `push` triggers). The profile `[kernel.prelink]` spec
+path-limited `push` triggers, with cancel-in-progress concurrency). The profile
+`[kernel.prelink]` spec
 (`kits/XnuPrelink/emit_prelink.py`, roots, fileset reference) is inherited by the
 27 targets; `j716f-emit-prelink.py` is now scoped to the iPadOS 17 override only.
 
-This kernel foundation is not yet a bootable 27 port: the next stages port the
-J716F iPadOS 17 storage and display/keystore archives to the 24A446/26C5035r
-ABI, enable the owner/storage chain, run the full prelink, and build the Tier 1
-rootfs/Data seed/payload/boot image. The 17 board XNU patches that duplicate
-upstream 27 features (`j716f-window-outside-memory-adoption`,
-`j716f-platform-sleep`, `j716f-verbose-text-console` for macOS) are intentionally
-not applied to 27.
+This stage rebuilds the J716F storage archive
+(`build-j716f-storage-active.py`) from the 24A446/26C5035r arm64e compile records
+with the upstream 27 owner chain (`CONFIG_XNU_SOURCE_STORAGE`, native RamBlock,
+root audit/trust, cache mount/startup, boot manifest, SystemOS union and scratch
+Data mount) and maps only `RamBlock` as an embedded component for 27. This is
+still not a bootable 27 port: the next stages port the J716F display/keystore
+(GopFramebuffer + AppleKeyStoreState) archive to the 27 ABI, run the full
+prelink, and build the Tier 1 PAC-rewritten rootfs, Data seed, payload and boot
+image. The 17 board XNU patches that duplicate upstream 27 features
+(`j716f-window-outside-memory-adoption`, `j716f-platform-sleep`,
+`j716f-verbose-text-console` for macOS, and the 17 union/staged-apps variants)
+are intentionally not applied to 27.
 
 To assemble a full-featured `payload.img` and `boot.img` directly with official
 unmodified `./unixnu` (no wrapper script or extra environment variables needed),

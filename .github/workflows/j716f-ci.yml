@@ -215,13 +215,16 @@ jobs:
           assert modules[("refer", "libpthread")]["pin"] == "1f4f5265b319111142f1bf3a27d4484ef5a98314"
           board = status["board"]
           assert board["os"]["xnu_version"] == "12377.121.6"
-          assert board["components"]["include"] == ["ArmDTPlatform", "ArmCpu", "XnuPrelink"]
+          assert board["components"]["include"] == [
+              "ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink"
+          ]
           kernel = board["kernel"]
           assert kernel["patch_series"] == [
               "arch:patches/xnu/series",
               "soc:patches/xnu-12377/series",
               "os:patches/xnu/series",
               f"device:patches/xnu-12377/{series}",
+              "device:patches/xnu-12377/j716f-27-storage-series",
           ]
           assert kernel["archives"] == [
               "build-corecrypto-14.py",
@@ -230,8 +233,9 @@ jobs:
               "component:ArmCpu",
               "build-libpthread-kernel.py",
               "build-j716f-swpac.py",
+              "build-j716f-storage-active.py",
           ]
-          assert "embedded_components" not in kernel
+          assert kernel["embedded_components"] == {"RamBlock": "build-j716f-storage-active.py"}
           prelink = kernel["prelink"]
           assert prelink["kernel"] == (
               "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/"
@@ -248,6 +252,15 @@ jobs:
               'CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
               "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
               "CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n",
+              "CONFIG_XNU_SOURCE_STORAGE=y",
+              "CONFIG_XNU_NATIVE_RAM_BLOCK=y",
+              "CONFIG_XNU_OWNER_ROOT_AUDIT=y",
+              "CONFIG_XNU_OWNER_ROOT_TRUST=y",
+              "CONFIG_XNU_OWNER_CACHE_MOUNT=y",
+              "CONFIG_XNU_OWNER_CACHE_STARTUP=y",
+              "CONFIG_XNU_OWNER_BOOT_MANIFEST=y",
+              "CONFIG_XNU_OWNER_UNION_SYSTEMOS=y",
+              "CONFIG_XNU_OWNER_DATA_MOUNT=y",
           ):
               assert line in config, f"missing {line}"
           assert "CONFIG_XNU_ARM64_16K_PAGES=y" not in config
@@ -261,6 +274,9 @@ jobs:
               "j716f-swpac-probe.patch",
               "sheng-platform-power.patch",
               "native-smp-secondary.patch",
+              "j716f-storage-init.patch",
+              "j716f-storage-dependency.patch",
+              "j716f-power-probe-call.patch",
           ):
               assert required in patch_names, f"missing {required}"
           assert "j716f-platform-sleep.patch" not in patch_names
